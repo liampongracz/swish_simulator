@@ -16,7 +16,7 @@ Each environment has its own folder in the target. The lanes back up only live, 
 
 | Folder | What it holds | Written |
 | --- | --- | --- |
-| `archive/` | Every raw file the collectors saved, laid out as under `data/live/archive` | Every morning, by the chain's back up step |
+| `archive/` | Every raw file the collectors saved, laid out as under `data/live/archive` | Every morning, by the chain's back up step, and with the export on Monday |
 | `exports/<day>/` | The ops, model and output schemas as Parquet, one file a table, and `manifest.json`, which lists every table's row count and a fingerprint of its rows | Every Monday. The newest eight are kept |
 | `seeds/` | The lookup tables' CSV files from `database/seeds` | Every Monday |
 | `features/` and `models/` | The kept feature files with the weeks' fits, and the league's rates | Every Monday, whole. One copy is kept |
@@ -72,11 +72,12 @@ The restore:
 3. loads the newest export into it, and copies the kept features and models back,
 4. compares every exported table and every seed table with the row count and fingerprint the export
    wrote down for the original,
-5. adds a row to the list of archive files for each file saved after the export, and
-6. compares a sample of the restored archive files with their hashes.
+5. compares a sample of the restored archive files with their hashes, and
+6. looks for each file the export's list of archive files names, and adds a row to that list for each
+   file saved after the export.
 
 It ends with `Every one of the N tables matches the original as it was at the export.` and exit code 0,
-or it lists each table and file that differs and ends with exit code 1. The tables built from the
+or it lists each table and file that differs or is missing and ends with exit code 1. The tables built from the
 archive are not compared: the restore says how many there are and how many rows they held, and they
 stay empty until the archive is parsed again. The folder must be new or
 empty, and outside `~/projects/NBA_SIM`. When you have looked at it:

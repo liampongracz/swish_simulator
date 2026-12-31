@@ -8,28 +8,30 @@ problem and closes the alert of one that is no longer found.
 - **A daily job gave up:** it failed its last retry and is left until the next morning.
 - **A job due every minute keeps failing.**
 - **No source can be reached:** at least two hosts have failed since any host last answered. On a
-  game day this goes to the phone once it has lasted an hour, as one alert. Nothing can be sent while
-  it lasts, so the alert stays open until the phone has been told, and then says when it was over.
+  game day this goes to the phone once it has lasted an hour, as one alert. The hour is counted from the
+  first of those failures, and not from the last answer: nothing is asked for between the morning's
+  collect run and the first pulls of 9 AM, and that says nothing about the network. Nothing can be sent
+  while it lasts, so the alert stays open until the phone has been told, and then says when it was over.
   The problems that follow from it, such as a missed snapshot, are kept for the morning message, so
   an hour without a network sends one alert.
 - **A host has been stopped for three hours,** not counting the time that nothing could be reached.
-- **A labeled odds snapshot was missed.**
+- **A labeled odds snapshot was missed.** One kept for the morning message stays open until that has
+  gone, though the day it was planned for ends at 6 AM.
 - **Odds credits are under the reserve.**
 - **The disk is nearly full.**
 - **A parser couldn't read a file** that was fetched in the last day.
 - **A run failed its pricing checks** when the odds came in, in the last hour: the pricer's job
   ended partial. It is sent at once, as the run's numbers can't be trusted.
-
-- **A scored run was missed or failed,** or a news run failed, in the last twelve hours. A scored
-  run speaks at once: it is one of the three the day is scored by. A news run waits for the morning,
-  since the run after it puts it right.
+- **A scored run was missed or failed,** or a news run failed, in the last day. A scored run speaks at
+  once: it is one of the three the day is scored by. A news run waits for the morning, since the run
+  after it puts it right.
 - **A run has waited too long to start:** the run lane is stopped, or slower than the queue fills.
 
 The last two read the queue from the file request_runs writes each minute.
 """
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from swish.collectors import planner, plans
@@ -199,24 +201,28 @@ def note_answers(runtime: Runtime, now: datetime, book: Book) -> None:
     book.answered_at = max([*working, *([book.answered_at] if book.answered_at else [])], default=None)
 
 
+def _failures_since_an_answer(runtime: Runtime, now: datetime, book: Book) -> list[datetime]:
+    """When each host that has failed since any host last answered was last asked."""
+    return [
+        state.last_request_at
+        for state in _host_states(runtime).values()
+        if state.last_request_at is not None
+        and _failing(state, now)
+        and (book.answered_at is None or state.last_request_at > book.answered_at)
+    ]
+
+
 def _unreachable(runtime: Runtime, now: datetime, book: Book) -> bool:
     """Whether no source can be reached: at least two hosts have failed since any host last answered.
 
     One host that fails says nothing about the network, and a host that worked this morning and
     hasn't been asked since says nothing about it either.
     """
-    failed_since = [
-        state
-        for state in _host_states(runtime).values()
-        if state.last_request_at is not None
-        and _failing(state, now)
-        and (book.answered_at is None or state.last_request_at > book.answered_at)
-    ]
-    return len(failed_since) >= 2
+    return len(_failures_since_an_answer(runtime, now, book)) >= 2
 
 
 def _span(alert: Alert, now: datetime) -> tuple[datetime, datetime]:
-    """The time without a network that an alert is for: from the last answer to the first one after.
+    """The time without a network that an alert is for: from the first failure to the first answer after.
 
     The alert keeps both in its target, as two times with a slash between them. One that is still
     going on has only the first.
@@ -258,12 +264,13 @@ def sources_unreachable(runtime: Runtime, now: datetime, book: Book) -> list[Pro
                 UNREACHABLE,
                 "now",
                 f"{OVER} {_clock(began)} to {_clock(now)}, so the pulls due then were not made. The "
-                "morning message lists what was missed, and tomorrow morning's collect step buys the "
+                "morning message lists what was missed, and the next morning's collect step buys the "
                 "game lines back where it can.",
                 target=f"{began.isoformat()}/{now.isoformat()}",
             )
         ]
-    began = _span(alert, now)[0] if alert is not None else book.answered_at or now
+    # Kept from the first minute it is seen: a host that is asked again and fails has a newer request.
+    began = _span(alert, now)[0] if alert else min(_failures_since_an_answer(runtime, now, book))
     span = timedelta(minutes=runtime.settings.jobs.alerts.unreachable_minutes)
     game_day = awake.last_timed_pull(runtime, now) is not None
     level: Level = "now" if game_day and now - began >= span else "morning"
@@ -307,15 +314,28 @@ def host_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     return found
 
 
+def _missed_before(now: datetime, book: Book, day: date) -> list[Problem]:
+    """The snapshots missed on the days before ``day``, until this morning's message has listed them. The
+    collecting day turns at 6 AM and the message goes at 7:30, so without this it would never name one."""
+    if book.morning_message_for == now.astimezone(EASTERN).date():
+        return []
+    return [
+        Problem(alert.key, alert.level, alert.message, job_name=alert.job_name, target=alert.target)
+        for alert in book.open_alerts()
+        if alert.family == "snapshot_missed" and alert.target != str(day)
+    ]
+
+
 def snapshot_missed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     rules = runtime.settings.collectors.daily
     day = planner.collecting_day(now, rules)
+    before = _missed_before(now, book, day)
     plan = plans.read_plan(runtime.paths, day)
     if plan is None:
-        return []
+        return before
     labeled = [pull for pull in plan.pulls if pull.labeled and pull.timed and pull.source == odds.SOURCE]
     if not labeled:
-        return []
+        return before
     standings = planner.standings(runtime.paths, plan, rules, now)
     no_network = _unreachable(runtime, now, book)
     told = _outages(book, now, told_only=True)
@@ -323,21 +343,23 @@ def snapshot_missed(runtime: Runtime, now: datetime, book: Book) -> list[Problem
     for pull in labeled:
         if standings[pull.key].status is not planner.Status.MISSED:
             continue
-        # A snapshot lost to a time without a network is that problem's to tell, not one more alert.
-        covered = any(began <= pull.due_at <= ended for began, ended in told)
+        # A snapshot lost to a time without a network is that problem's to tell, not one more alert. That
+        # time begins with a failure, which may be this pull's own, a moment after it was due.
+        until = pull.expires_at or pull.due_at
+        covered = any(began <= until and pull.due_at <= ended for began, ended in told)
         level: Level = "morning" if no_network or covered else "now"
         game = f" for {pull.label.split('_')[0]}" if pull.label else ""
         found.append(
             Problem(
                 f"snapshot_missed/{day}/{pull.pull_id}",
                 level,
-                f"The labeled odds snapshot due at {_clock(pull.due_at)}{game} was missed. Tomorrow "
+                f"The labeled odds snapshot due at {_clock(pull.due_at)}{game} was missed. The next "
                 "morning's collect step buys the game lines back where it can.",
                 job_name="timed_pulls",
                 target=str(day),
             )
         )
-    return found
+    return [*before, *found]
 
 
 def credits_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:

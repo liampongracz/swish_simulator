@@ -151,9 +151,10 @@ def test_tidy_in_dev_leaves_the_live_archive_to_live(home: Path) -> None:
 
 def kept_run(
     runtime: Runtime, game_id: str, name: str, days_ago: float, *, label: str | None = None,
-    run_type: str = "live", base_run_id: str | None = None,
+    run_type: str = "live", base_run_id: str | None = None, passed: bool = True, priced: bool = True,
 ) -> RunRecord:  # fmt: skip
-    """Keep a run made this many days before the tidy step, and write its row as the pricer does."""
+    """Keep a run made this many days before the tidy step, and write its row as the pricer does. A run
+    that isn't ``priced`` failed the pricer's checks, so it has its folder and no row."""
     run_at = NOW - timedelta(days=days_ago)
     record = RunRecord(
         run_id=f"{game_id}_{name}",
@@ -167,14 +168,15 @@ def kept_run(
         stage="stint",
         context_hash="context",
         runtime_seconds=1.0,
-        checks_passed=True,
+        checks_passed=passed,
         checks={},
         cutoff_label=label,
         base_run_id=base_run_id,
     )
     kept = files.read_record(files.keep(runtime.paths, replace(SIMS, game_id=game_id), record))
-    with visit(runtime.paths) as db:
-        store.write_run(db, runtime.paths, kept)
+    if priced:
+        with visit(runtime.paths) as db:
+            store.write_run(db, runtime.paths, kept)
     return kept
 
 
@@ -229,6 +231,28 @@ def test_old_what_if_and_news_runs_are_deleted_and_the_scored_runs_are_kept(home
     # A second run finds nothing left to do.
     again = tidy.tidy(runtime, NOW)
     assert (again.runs_deleted, again.drafts_deleted) == (0, 0)
+
+
+@pytest.mark.parametrize(("passed", "priced"), [(False, True), (True, False)])
+def test_a_run_that_failed_doesnt_take_the_place_of_the_one_before_it(
+    home: Path, passed: bool, priced: bool
+) -> None:
+    paths = database(home)
+    runtime = runtime_with(home, CHAIN)
+    game = "0022600202"
+    add_game(paths, game, DAY + timedelta(days=1), LAKERS, NUGGETS, status="scheduled", score=None)
+    # Every new snapshot of the odds is priced against this one, from the games in its folder.
+    current = kept_run(runtime, game, "current", 2.8)
+    after = kept_run(runtime, game, "after", 2.5, passed=passed, priced=priced)
+
+    assert tidy.tidy(runtime, NOW).runs_deleted == 0
+    folders = {record.run_id: paths.run_folder(game, record.run_id) for record in (current, after)}
+    assert all(folder.is_dir() for folder in folders.values())
+
+    # A run that passes takes its place, and both go.
+    kept_run(runtime, game, "again", 1.0)
+    assert tidy.tidy(runtime, NOW).runs_deleted == 2
+    assert not any(folder.exists() for folder in folders.values())
 
 
 def test_the_command_says_what_it_deleted_of_the_runs(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

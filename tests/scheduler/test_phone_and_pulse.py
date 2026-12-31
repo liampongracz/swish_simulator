@@ -99,6 +99,17 @@ def test_without_the_keys_nothing_is_asked_and_the_message_is_still_written_down
     ]
 
 
+def test_a_message_that_went_is_said_to_have_gone_though_it_cant_be_written_down(
+    runtime: Runtime, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Something the file can't be opened over, as a full disk can't hold one more line.
+    runtime.paths.messages_file(DAY).mkdir(parents=True)
+    web = FakeWeb()
+    assert phone.send(runtime, MESSAGE, NOON, web) == phone.Delivery(True)
+    assert len(web.messages) == 1
+    assert "The message wasn't written to messages.jsonl" in caplog.text
+
+
 def test_a_long_message_is_cut_to_what_pushover_takes(runtime: Runtime) -> None:
     web = FakeWeb()
     phone.send(runtime, Message("t" * 300, "m" * 2000), NOON, web)
@@ -206,6 +217,25 @@ def test_a_day_whose_pulse_never_went_is_not_paused(
     web = FakeWeb()
     assert pulse.game_day_pulse(runtime, LAST_TIP + MINUTE, web) is None
     assert web.posts == []
+
+
+def test_two_lanes_that_signal_at_once_each_keep_their_time(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bulk lane's chain finishes while the fetch lane waits for its own signal to be answered."""
+    game_day(monkeypatch)
+
+    class Meanwhile(FakeWeb):
+        def get(self, url: str, timeout: float = 10.0) -> int:
+            assert url == PULSE_URL
+            assert pulse.morning_chain_signal(runtime, NOON, FakeWeb()) is None
+            return super().get(url, timeout)
+
+    assert pulse.game_day_pulse(runtime, NOON + MINUTE, Meanwhile()) == "Sent the game-day signal."
+    state = pulse.read(runtime.paths)
+    assert (state.pulse_at, state.morning_chain_at) == (NOON + MINUTE, NOON)
+    left = {file.name for file in runtime.paths.state.iterdir() if file.name.startswith("pulse")}
+    assert left == {"pulse.json", "pulse.lock"}
 
 
 def test_the_morning_chain_signal_and_the_test_signals(runtime: Runtime) -> None:

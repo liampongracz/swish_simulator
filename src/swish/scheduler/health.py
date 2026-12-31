@@ -41,7 +41,7 @@ from typing import Any, Literal
 from swish.collectors import audit, credits, gaps, planner, plans
 from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
-from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files
+from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files, write_whole
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
 from swish.features import read_registry
 from swish.features.known import refit_day
@@ -691,12 +691,8 @@ def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:
 
 def write(paths: Paths, day: date, items: list[Item], now: datetime) -> None:
     """Keep the day's summary in its file, which the morning message reads."""
-    file = paths.writable(paths.health_file(day))
-    file.parent.mkdir(parents=True, exist_ok=True)
     record = {"day": str(day), "computed_at": now.isoformat(), "items": [asdict(item) for item in items]}
-    staged = file.with_suffix(".json.new")
-    staged.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
-    staged.replace(file)
+    write_whole(paths.writable(paths.health_file(day)), json.dumps(record, indent=1) + "\n")
 
 
 def read(paths: Paths, day: date) -> list[Item] | None:

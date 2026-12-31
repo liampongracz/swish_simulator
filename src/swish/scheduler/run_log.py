@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from swish.common import EASTERN, Lane, Paths, SwishError
+from swish.common import EASTERN, Lane, Paths, SwishError, write_whole
 
 Trigger = Literal["schedule", "catch_up", "retry", "manual"]
 Status = Literal["running", "success", "partial", "failed", "skipped", "timed_out"]
@@ -249,9 +249,9 @@ def first_day(paths: Paths, today: date, record: bool = True) -> date:
         return date.fromisoformat(paths.job_runs_first_day_file.read_text().strip())
     except (FileNotFoundError, ValueError):
         if record:
-            file = paths.writable(paths.job_runs_first_day_file)
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(f"{today.isoformat()}\n")
+            # Whole or not at all: half a date would make a later day the first, and the days between
+            # would never be caught up.
+            write_whole(paths.writable(paths.job_runs_first_day_file), f"{today.isoformat()}\n")
         return today
 
 
@@ -280,8 +280,10 @@ def start(
     day = started_at.astimezone(EASTERN).date()
     with _locked(paths):
         run_id = _next_run_id(paths)
-        # The counter moves first, so an ID is never handed out twice even if the line is not written.
-        paths.job_runs_id_file.write_text(f"{run_id + 1}\n")
+        # The counter moves first, and is on the drive before the ID is used. So an ID is never handed out
+        # twice, even if the line is not written or the Mac loses power: a counter that fell behind would
+        # give one run's row in the database another run's end.
+        write_whole(paths.writable(paths.job_runs_id_file), f"{run_id + 1}\n", flushed=True)
     log_path = None
     if with_log:
         log_path = str(paths.job_log_file(day, job_name, run_id).relative_to(paths.data))

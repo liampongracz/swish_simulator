@@ -24,7 +24,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `run_log.py` | The run log as the lanes write it: a line when a job starts and one when it ends, in files under `state/job_runs`. |
 | `job_runs.py`, `queries.py` | Loads those files into `ops.job_runs`, the database's copy. |
 | `status.py` | What `swish status` shows. It reads only the files. |
-| `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
+| `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, until a daily job that is due, waits to be tried again or is named under `awake_for` has had its turn, and while a lane runs a daily job. |
 | `queue.py` | The run queue, `ops.run_requests`: asking for a scored run (a news run is asked for through `swish.db.run_queue`, which the overrides and the UI share), taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
 | `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
 | `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, has it simulated with the database closed, keeps the run and prices it, with several games simulated at once. A scored run with an override in it is then made once more without it, its shadow run. |
@@ -121,7 +121,8 @@ after days asleep and skipping are the rules every daily job has.
 - **A news run of an unchanged game is skipped** by comparing `projection_runs.inputs_of` with the
   signature the game's newest run kept under `inputs` in its checks. Anything new that should force
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
-  leaves out the cutoff and the values that only move with the clock.
+  leaves out the cutoff and the values that only move with the clock. The models' versions and what was
+  out of date are in it too, since the run's record says them.
 - **Only the job opens the database, one visit at a time, and never to build a game's features.** Those
   are read from a snapshot, a copy made that moment, since a build takes seconds and on a busy laptop
   has taken 42. The games are simulated by the processes of `crew.py`, which never open the database,
@@ -191,7 +192,8 @@ the code:
   it is kept.
 - **The tidy step also runs the archive's `sync`** in live, which adds any saved file the database's list
   lacks. A save killed between its last two steps leaves one, and no other job would find it. Files the
-  list has and the archive hasn't fail the step, like a file that no longer matches its hash.
+  list has and the archive hasn't fail the step, like a file that no longer matches its hash. They fail a
+  restore in the same way.
 - `tests/scheduler/test_backup.py` restores a home folder from a backup and compares every table,
   and `tests/scheduler/test_weekly_jobs.py` holds the rules for a weekly job.
 
@@ -218,11 +220,15 @@ code:
 - **Nothing is sent while nothing can be reached.** `sources_unreachable` keeps its alert open after
   the network is back until the phone has been told, and the problems that follow from the same hour,
   such as a missed snapshot, stay at `morning`. That is how an hour without a network sends one alert.
+- **The alerts file is saved before each message goes,** with `alerts.save`, so that what was sent is
+  known whatever stops the program, and nothing is sent that couldn't be remembered.
 - **The health summary is `swish health DAY`,** the chain's check step. A new item is a function in
   `health.ITEMS`. The morning message, a daily job in the react lane at 7:30 AM Eastern, reads the
   summary's file, so it goes out even when the database can't be opened.
 - **`status.healthchecks_lines` shows the outside watcher** from `state/pulse.json`: the last signal to
-  each check and the day the game-day check is paused for. The doctor checks the addresses themselves.
+  each check and the day the game-day check is paused for. The fetch and bulk lanes both write it, each
+  through `pulse._note`, which reads the file again under its lock once the signal has gone. The doctor
+  checks the addresses themselves.
 - **Keys and addresses never reach a log.** `web.py` raises errors that name the service and nothing
   else, and the messages file holds each message's words and whether it went.
 - **No test reaches Pushover or healthchecks.io.** `tests/conftest.py` blocks the network, and a test

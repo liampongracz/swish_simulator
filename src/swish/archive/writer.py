@@ -24,7 +24,6 @@ import gzip
 import hashlib
 import os
 import re
-import sys
 import time
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
@@ -40,7 +39,7 @@ from pydantic_core import PydanticSerializationError
 from swish.archive import layout
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
-from swish.common import Clock, Paths, SystemClock
+from swish.common import Clock, Paths, SystemClock, flush_folder
 
 HASH_PREFIX = "sha256:"
 # A staged file older than this was left by a program that was killed, and is cleared away.
@@ -148,23 +147,6 @@ def _write_whole(file: Path, data: bytes, mode: int = _READ_ONLY) -> None:
         os.fsync(handle)
     finally:
         os.close(handle)
-
-
-def _flush_folder(folder: Path, *, drive_too: bool = False) -> None:
-    """Flush a folder's list of names to disk. Not every file system allows it, and it is only a help.
-
-    On a Mac this hands the data to the drive, which may still write it in an order of its own. With
-    ``drive_too`` the drive is asked to write down everything it was handed so far, so nothing written
-    after this can outlive what came before it. That takes some milliseconds more.
-    """
-    with suppress(OSError):
-        handle = os.open(folder, os.O_RDONLY)
-        try:
-            os.fsync(handle)
-            if drive_too and sys.platform == "darwin":
-                fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
-        finally:
-            os.close(handle)
 
 
 def _secret_in(what: str, value: Any) -> str | None:
@@ -329,8 +311,8 @@ class Archive:
         finally:
             for staged in (staged_file, staged_companion):
                 staged.unlink(missing_ok=True)
-        _flush_folder(folder)
-        _flush_folder(self._paths.archive_pending)
+        flush_folder(folder)
+        flush_folder(self._paths.archive_pending)
         return Saved(companion=companion, file=file, companion_file=companion_file)
 
     def copy_in(self, companion: Companion, stored: bytes) -> Saved:
@@ -385,8 +367,8 @@ class Archive:
         finally:
             for staged in (staged_file, staged_companion):
                 staged.unlink(missing_ok=True)
-        _flush_folder(file.parent)
-        _flush_folder(self._paths.archive_pending)
+        flush_folder(file.parent)
+        flush_folder(self._paths.archive_pending)
         return Saved(companion=companion, file=file, companion_file=companion_file)
 
     def take_file_id(self) -> int:
@@ -506,7 +488,7 @@ class Archive:
             staged.replace(self._paths.archive_file_id_file)
         finally:
             staged.unlink(missing_ok=True)
-        _flush_folder(self._root, drive_too=True)
+        flush_folder(self._root, drive_too=True)
 
 
 def newest_in_folder(pull: Pull, folder: Path, only_whole: bool = False) -> Companion | None:

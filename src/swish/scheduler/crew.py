@@ -16,7 +16,8 @@ been played.
 - **A process that is stopped from outside**, as when the laptop runs out of memory, takes the whole
   crew's games with it. Each is played once more by a new crew before its run fails.
 - **The processes never outlive the job.** A lane at its time limit ends without a word to them, so
-  each watches for that itself.
+  each watches for that itself. A job that breaks stops them before it lets go of the queue, so the next
+  minute's job never plays its games beside those of the last.
 """
 
 import logging
@@ -108,9 +109,15 @@ class Crew:
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
+        pool, self._pool = self._pool, None
+        if pool is None:
+            return
+        if kind is not None:
+            # The games under way are nobody's any more. Left alone, each would be played to its end with the
+            # program waiting for it, after the lane and the queue had been let go.
+            for process in list((pool._processes or {}).values()):
+                process.terminate()
+        pool.shutdown(wait=kind is not None, cancel_futures=True)
 
     def play(self, task: Task) -> Playing:
         """Hand a game over to be played. If a new crew can't take it either, the job plays it itself,

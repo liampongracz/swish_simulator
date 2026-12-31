@@ -1,6 +1,5 @@
 """The scheduler's commands: the lanes cron starts, the commands for a person, and ``swish deploy``."""
 
-import subprocess
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
@@ -30,6 +29,9 @@ from swish.scheduler import (
 from swish.scheduler import deploy as deploying
 from swish.scheduler.run_log import Run
 from swish.scheduler.web import Web, new_web
+
+# A restore whose archive didn't come back has a problem for each file. This many are named.
+MOST_PROBLEMS = 20
 
 
 def new_clock() -> Clock:
@@ -171,8 +173,10 @@ def live(context: typer.Context) -> None:
         typer.echo("Say which command to run there, such as `swish live status`.", err=True)
         raise typer.Exit(2)
     env = deploying.clean_environment(runtime.paths, SWISH_ENV="live")
-    done = subprocess.run([str(program), *context.args], env=env, cwd=runtime.paths.live_copy, check=False)
-    raise typer.Exit(done.returncode)
+    done = deploying.run_command(
+        [str(program), *context.args], cwd=runtime.paths.live_copy, env=env, show=True
+    )
+    raise typer.Exit(done.code)
 
 
 cron_app = typer.Typer(
@@ -273,6 +277,10 @@ def watch_command(context: typer.Context) -> None:
         # Without Pushover nothing can go. The alerts stay unsent, and go once it is set up.
         if phone.set_up(runtime):
             for message in alerts.to_send(book, now, rules):
+                # Saved before each message, with what the one before it came to. On a disk so full that
+                # this can't be written, nothing would remember that the message went, and every minute
+                # would send it again, so none is sent.
+                alerts.save(runtime.paths, book)
                 delivery = phone.send(runtime, message, now, web())
                 went += delivery.delivered
                 failed += not delivery.delivered
@@ -318,6 +326,8 @@ def morning_message(
     with alerts.changing(runtime.paths) as book:
         message = morning.build(runtime, book, now)
         typer.echo(message.text)
+        # Not sent where it can't be written down that it was, as in the watch job.
+        alerts.save(runtime.paths, book)
         delivery = phone.send(runtime, message, now, web())
         if delivery.delivered:
             alerts.sent(book, message, now, counts=False)
@@ -550,8 +560,10 @@ def backup_restore(
             f"  {restored.newer_files:,} archive files saved since the export were then added to the "
             "list of files."
         )
-    for problem in restored.archive_problems:
+    for problem in restored.archive_problems[:MOST_PROBLEMS]:
         typer.echo(f"  Archive: {problem}", err=True)
+    if len(restored.archive_problems) > MOST_PROBLEMS:
+        typer.echo(f"  Archive: and {len(restored.archive_problems) - MOST_PROBLEMS:,} more.", err=True)
     for difference in restored.differences:
         typer.echo(f"  Database: {difference}", err=True)
     if restored.differences or restored.archive_problems:

@@ -107,7 +107,7 @@ def test_an_hour_without_a_network_sends_one_alert_once_it_is_over(
     assert title == "swish: sources unreachable" and DOWN_UNTIL < at <= DOWN_UNTIL + 5 * MINUTE
     said = dict(web.messages)["swish: sources unreachable"]
     assert (
-        said.startswith("No source answered from 3:5") and "PM, so the pulls due then were not made." in said
+        said.startswith("No source answered from 4:0") and "PM, so the pulls due then were not made." in said
     )
 
     # Pushover was tried while the network was down, a few times and not every minute, and those

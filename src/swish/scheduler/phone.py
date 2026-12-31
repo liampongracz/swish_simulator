@@ -5,12 +5,15 @@ record of what the phone was told and of what it would have been told before Pus
 """
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 from swish.common import EASTERN, Runtime
 from swish.scheduler.alerts import Message
 from swish.scheduler.web import Web, WebError
+
+log = logging.getLogger(__name__)
 
 PUSHOVER = "https://api.pushover.net/1/messages.json"
 NOT_SET_UP = "Pushover is not set up"
@@ -56,11 +59,13 @@ def _deliver(runtime: Runtime, message: Message, web: Web) -> Delivery:
 
 
 def send(runtime: Runtime, message: Message, now: datetime, web: Web) -> Delivery:
-    """Send one message to the phone, and write down that it was made and how it went."""
+    """Send one message to the phone, and write down that it was made and how it went.
+
+    By then it has gone, so a record that can't be written, as on a full disk, is only logged. The caller
+    still has to hear how it went, or it would send the message again every minute."""
     delivery = _deliver(runtime, message, web)
     paths = runtime.paths
     file = paths.writable(paths.messages_file(now.astimezone(EASTERN).date()))
-    file.parent.mkdir(parents=True, exist_ok=True)
     line = {
         "at": now.isoformat(),
         "title": message.title,
@@ -68,6 +73,10 @@ def send(runtime: Runtime, message: Message, now: datetime, web: Web) -> Deliver
         "delivered": delivery.delivered,
         "why": delivery.why,
     }
-    with file.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError as error:
+        log.warning("The message wasn't written to %s: %s", file.name, error)
     return delivery

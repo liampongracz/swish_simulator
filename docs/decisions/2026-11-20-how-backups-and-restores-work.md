@@ -51,6 +51,10 @@ is the same file, and the daily step copies only what the backup lacks. Each fil
 temporary name and renamed when whole. The weekly tidy step and the restore compare a sample of files
 with their hashes, which is where a damaged copy would show.
 
+The weekly step makes the same copy before it copies the export (after review). The export lists every
+file saved until then, and the pulls go on between the morning's copy and the export, so without it a
+restore from a fresh export would miss the files of those minutes.
+
 The archive's own working files (its staging folder, its lock, the list of files not yet loaded) are
 left out. Nothing is ever deleted from the backup's archive.
 
@@ -92,6 +96,12 @@ exported table and each seed table with the manifest. The tables built from the 
 and left for the parsers, since a restore can't fill them. "Matches the original" means the original
 as it was at the export, which is the only original a backup can know. Archive files saved since then
 get their manifest rows after the comparison, so they can't hide a difference.
+
+The list of archive files is held against the files that came back as well (after review). At first only
+the files that were there were checked, so a restore from a backup with no archive in it at all said that
+everything matched. Now each file the export lists and the backup lacks, or has with another hash, path or
+ID, is a line of its own, and the restore fails. This isn't done in dev, whose list is of the live
+archive's files.
 
 The drill is a command a person runs, after setup and at the start of each season. It is not a
 scheduled job: a restore copies the whole archive, and a weekly copy of everything onto the laptop's

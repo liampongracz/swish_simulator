@@ -41,6 +41,8 @@ _UPSERT_ALERTS = """
     VALUES {rows}
     ON CONFLICT (alert_id) DO UPDATE SET
         level = EXCLUDED.level,
+        job_name = EXCLUDED.job_name,
+        target = EXCLUDED.target,
         message = EXCLUDED.message,
         last_seen_at = EXCLUDED.last_seen_at,
         closed_at = EXCLUDED.closed_at,
@@ -236,7 +238,7 @@ GAMES_IN_VIEW = """
 
 # A game's request of each scored kind with a cutoff since a moment, whatever became of it.
 SCORED_REQUESTS_SINCE = """
-    SELECT game_id, kind
+    SELECT game_id, kind, cutoff_at
     FROM ops.run_requests
     WHERE kind IN ('morning', 'afternoon', 'pre_tip') AND status <> 'replaced' AND cutoff_at >= ?
 """
@@ -249,15 +251,19 @@ FILES_READ = """
     WHERE path IN (SELECT unnest(?)) AND (parse_status <> 'pending' OR parsed_at IS NOT NULL)
 """
 
-# What each game's newest injury report says of it: each player listed and his status.
+# What the newest injury report says of each game: each player listed and his status. A report covers
+# whole days, so the newest one is the newest of any game on the same day. Where that one doesn't list the
+# game at all, its last listed player has been cleared, and the older listings no longer hold.
 INJURY_LISTINGS = """
     SELECT report.game_id, report.team_id, report.player_name_raw, report.status, report.reason_category
     FROM pregame.injury_reports AS report
     JOIN (
-        SELECT game_id, max(report_at) AS report_at
-        FROM pregame.injury_reports
-        WHERE game_id IN (SELECT unnest(?))
-        GROUP BY game_id
+        SELECT target.game_id, max(reports.report_at) AS report_at
+        FROM core.games AS target
+        JOIN core.games AS same_day ON same_day.game_date = target.game_date
+        JOIN pregame.injury_reports AS reports ON reports.game_id = same_day.game_id
+        WHERE target.game_id IN (SELECT unnest(?))
+        GROUP BY target.game_id
     ) AS newest ON newest.game_id = report.game_id AND newest.report_at = report.report_at
     ORDER BY report.game_id, report.team_id, report.player_name_raw
 """
@@ -362,6 +368,9 @@ NEXT_GAME = """
 # What the weekly tidy step reads and deletes.
 
 GAMES_TO_PLAY = "SELECT game_id FROM core.games WHERE status = 'scheduled' AND (tip_at IS NULL OR tip_at > ?)"
+
+# The live runs that can be a game's projection: priced, and past every check.
+LIVE_RUNS_THAT_PASSED = "SELECT run_id FROM output.projection_runs WHERE run_type = 'live' AND checks_passed"
 
 FORGET_RUN_FOLDERS = "UPDATE output.projection_runs SET sims_path = NULL WHERE run_id IN (SELECT unnest(?))"
 

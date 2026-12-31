@@ -2,11 +2,13 @@
 one, how much room the disk has, and files iCloud Drive took off it."""
 
 import errno
+import fcntl
 import os
 import shutil
 import subprocess
 import sys
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 # What `cp` says where the file system can't make a clone. Anything else it says is a real failure. Some
@@ -55,20 +57,45 @@ def clone_file(source: Path, target: Path) -> None:
         staged.unlink(missing_ok=True)
 
 
-def write_whole(file: Path, text: str) -> None:
+def flush_folder(folder: Path, *, drive_too: bool = False) -> None:
+    """Flush a folder's list of names to disk. Not every file system allows it, and it is only a help.
+
+    On a Mac this hands the data to the drive, which may still write it in an order of its own. With
+    ``drive_too`` the drive is asked to write down everything it was handed so far, so nothing written
+    after this can outlive what came before it. That takes some milliseconds more.
+    """
+    with suppress(OSError):
+        handle = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+            if drive_too and sys.platform == "darwin":
+                fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+        finally:
+            os.close(handle)
+
+
+def write_whole(file: Path, text: str, *, flushed: bool = False) -> None:
     """Put ``text`` in ``file``, whole or not at all, in place of what it held. A reader never sees half of
     it, and a write that fails, as on a full disk, leaves the file as it was and raises OSError.
 
     It is written beside the file first, under a name of its own, so two programs that write the same file
-    at once never write into each other's. The caller checks ``file`` with ``Paths.writable`` first.
+    at once never write into each other's. With ``flushed`` it is on the drive before this returns, for a
+    file that must not fall behind what is written after it when the power goes. The caller checks ``file``
+    with ``Paths.writable`` first.
     """
     file.parent.mkdir(parents=True, exist_ok=True)
     staged = file.with_name(f"{file.name}.{uuid.uuid4().hex}.tmp")
     try:
-        staged.write_text(text, encoding="utf-8")
+        with staged.open("w", encoding="utf-8") as handle:
+            handle.write(text)
+            if flushed:
+                handle.flush()
+                os.fsync(handle.fileno())
         staged.replace(file)
     finally:
         staged.unlink(missing_ok=True)
+    if flushed:
+        flush_folder(file.parent, drive_too=True)
 
 
 # What the name of a folder ends in while a new one takes its place.
