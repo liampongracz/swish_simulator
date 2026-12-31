@@ -17,7 +17,7 @@ The one door to the database, the migration runner and the seed loader.
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
-| `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. Also the working copy: `refresh_working_copy` makes it and `read_copy` opens it read-only. |
+| `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. Also the working copy: `refresh_working_copy` makes it and `read_copy` opens it read-only. And the snapshot: `read_snapshot` opens a copy of the database as it is that moment, and deletes it after. |
 | `visit_log.py` | The record of long waits for the database and slow visits to it, under `logs/<day>/database.jsonl`. |
 | `exports.py` | The weekly export: the ops, model and output schemas as Parquet with a manifest of every table's row count and fingerprint. Also loading one into a new database and comparing the two. |
 | `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
@@ -76,6 +76,12 @@ with read_copy(runtime.paths) as db:
   working copy and writes nothing on that side. This is how a backtest in the working clone reads live
   history.
 - **A copy behind the code is refused**, with a message that says to run `swish db copy`.
+
+**A snapshot** is for a program that reads for seconds and needs the database as it is this minute, which
+the working copy isn't. `read_snapshot(runtime.paths)` makes a clone of its own in one turn at the lock,
+which took 5 milliseconds for 3.25 GB on the laptop, and deletes it at the end of the block. The run
+lane's job builds every game's features from one. Only one program at a time may use it, which the run
+queue's lock sees to.
 
 The test for scheduler step J3 is `tests/integration/test_database_beside_lanes.py`: 1,000 game loads
 beside three lanes that visit the database at every start, with no failed open, no wait over 5 seconds

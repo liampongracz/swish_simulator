@@ -140,6 +140,25 @@ def test_a_scored_run_is_simulated_kept_priced_and_its_request_closed(runtime: R
     assert summary is not None and summary["open"] == [] and summary["today"] == {"done": 1}
 
 
+def test_the_database_is_free_while_a_games_features_are_built(runtime: Runtime) -> None:
+    """On the first day of several games at once a build took 42 seconds on a busy laptop, and held the
+    database for all of them."""
+    clock = FakeClock(at(11))
+    pieces = StandIns(clock)
+    build = pieces.build
+
+    def while_another_writes(db: duckdb.DuckDBPyConnection, *what: Any, **more: Any) -> Any:
+        # A report that is read during the build, by a program that won't wait for it.
+        with visit(runtime.paths, timeout=0) as other:
+            other.execute("UPDATE core.games SET season = season WHERE game_id = ?", [EARLY])
+        return build(db, *what, **more)
+
+    pieces.build = while_another_writes  # type: ignore[method-assign]
+    ask(runtime, EARLY, queue.NEWS, at(11))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert not runtime.paths.database_snapshot_file.exists()
+
+
 def test_every_kind_of_game_reads_the_regular_season_before_it_from_the_working_copy(
     runtime: Runtime,
 ) -> None:

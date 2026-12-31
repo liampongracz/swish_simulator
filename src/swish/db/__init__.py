@@ -11,7 +11,7 @@ from swish.db.connection import (
     THREADS_VARIABLE,
     transaction,
 )
-from swish.db.copies import copy_database, read_copy, refresh_working_copy
+from swish.db.copies import copy_database, read_copy, read_snapshot, refresh_working_copy
 from swish.db.dictionary import TableEntry, check_dictionary, read_dictionary
 from swish.db.door import visit
 from swish.db.errors import DatabaseBusyError, DatabaseError, DictionaryError, MigrationError, SeedError
@@ -62,6 +62,7 @@ __all__ = [
     "read_dictionary",
     "read_export",
     "read_seed",
+    "read_snapshot",
     "refresh_working_copy",
     "run_queue",
     "schema_snapshot",

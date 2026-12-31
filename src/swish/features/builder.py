@@ -26,7 +26,7 @@ from swish.features.tables import Given
 STAGES = (1, 2, 3)
 
 # A live build goes on to the other games it was told of until it has taken this long, which is how
-# long it may keep the other programs from the database for them.
+# long it may keep the first of them from being played.
 ALONGSIDE_SECONDS = 10.0
 
 

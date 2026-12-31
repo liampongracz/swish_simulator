@@ -121,14 +121,16 @@ after days asleep and skipping are the rules every daily job has.
   signature the game's newest run kept under `inputs` in its checks. Anything new that should force
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
   leaves out the cutoff and the values that only move with the clock.
-- **Only the job opens the database, one visit at a time.** The games are simulated by the processes of
-  `crew.py`, which never open it, while the job takes the next request or prices the last. A game with
+- **Only the job opens the database, one visit at a time, and never to build a game's features.** Those
+  are read from a snapshot, a copy made that moment, since a build takes seconds and on a busy laptop
+  has taken 42. The games are simulated by the processes of `crew.py`, which never open the database,
+  while the job takes the next request or prices the last. A game with
   a shadow run is priced first, and its request stays open until the shadow run is priced too.
   `docs/decisions/2026-12-29-several-games-at-once.md` gives the reasons for this and the next two.
 - **What a run needs goes into its `Task`.** A process of the crew has nothing else: no settings, no
   paths and no state of the job's. A test plays its stand-ins with a crew of one, which is the job itself.
-- **Around a scored cutoff** the job stands by when idle, builds the features of the whole slate in the
-  first game's visit, and leaves the news of a later day's games waiting. `queue.scored_to_come` says
+- **Around a scored cutoff** the job stands by when idle, builds the features of the whole slate with
+  the first game's, and leaves the news of a later day's games waiting. `queue.scored_to_come` says
   when that is.
 - **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
   shadow run is given `Context.without_overrides()` and the scored run's seed.
