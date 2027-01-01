@@ -11,12 +11,13 @@ from pydantic import SecretStr
 from swish.archive import Archive, companion_files, read_companion
 from swish.collectors import credits, daily, planner, plans, pull_log, queries, timed
 from swish.collectors.daily import RunReport
-from swish.collectors.fetcher import Answer, Fetcher, Job, Outcome, Request, Result
+from swish.collectors.fetcher import Answer, Fetcher, Job, NoAnswerError, Outcome, Request, Result
+from swish.collectors.hosts import Host
 from swish.collectors.planner import Status
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import odds, schedule
 from swish.collectors.timed import TimedReport
-from swish.common import LocalSettings, OddsApiSettings, Settings
+from swish.common import HostSettings, LocalSettings, OddsApiSettings, Settings
 from swish.db import migrate, visit
 from tests.collectors.helpers import (
     DAILY,
@@ -379,7 +380,9 @@ def test_props_are_asked_only_for_a_game_the_books_list(home: Path, transport: S
 
     assert odds_asked(transport) == ["odds", "event_odds"]
     assert [pull.game_id for pull in report.unlisted] == [unlisted]
-    assert odds_event_id(other) in transport.requests[-1].url
+    assert odds_event_id(other) in transport.requests[1].url
+    # The 46 injury reports and the polls that were due as well came after both odds calls.
+    assert transport.asked()[:2] == ["odds", "event_odds"] and len(transport.asked()) > 40
     time.time = eastern(13, 17, 31)
     after = planner.standings(repo_paths(home), report.plan, DAILY, time.now())
     afternoon = {pull.game_id: after[pull.key] for pull in report.unlisted + report.due if pull.game_id}
@@ -397,7 +400,7 @@ def test_props_wait_for_a_game_line_response_when_none_is_saved_yet(
     report = run(home, transport, time)
     # The game-line call used up its tries, so no game has an ID yet and no prop call can be made.
     assert odds_asked(transport) == ["odds"] * 4 and report.unlisted == ()
-    assert report.ended[-1][1].detail == "api.the-odds-api.com answered 503"
+    assert report.ended[0][1].detail == "api.the-odds-api.com answered 503"
     assert report.next_at is not None and report.next_at <= time.now() + timedelta(seconds=30)
 
     time.time = eastern(13, 17, 17)
@@ -563,3 +566,197 @@ def test_an_answer_that_was_turned_down_is_charged_once_and_never_bought_back(
     turned_down = next(pull for pull in odds_pulls(home) if pull.slot_at == eastern(13, 10) and pull.timed)
     assert where[turned_down.key].status is Status.UNAVAILABLE
     assert where[turned_down.key].credits == 3
+
+
+# What comes first.
+
+
+def slow_to_answer(transport: SavedResponses, time: FakeClock, endpoint: str, seconds: float) -> None:
+    """Have one endpoint take this long to answer, each time it is asked."""
+    real = transport.get
+
+    def get(request: Request, timeout: float) -> Answer:
+        if endpoint_of(request) == endpoint:
+            time.advance(seconds)
+        return real(request, timeout)
+
+    transport.get = get  # type: ignore[method-assign]
+
+
+def test_a_slow_page_and_a_backlog_of_reports_never_cost_a_closing_snapshot(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    time.time = eastern(13, 18, 45)
+    run(home, transport, time)
+    # At the closing minute the lineups file gives no answer for half a minute, and the reports of the
+    # last hours are still to fetch.
+    slow_to_answer(transport, time, "daily_lineups", 30)
+    time.time = START - MINUTE
+    report = run(home, transport, time)
+    assert transport.asked()[:3] == ["odds", "event_odds", "event_odds"]
+    assert all(outcome.done for _, outcome in report.ended) and report.left == ()
+
+
+def test_odds_that_come_due_while_a_run_is_at_the_reports_are_fetched_by_that_run(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    # The host of the injury reports can't be reached all day.
+    reachable = transport.get
+
+    def get(request: Request, timeout: float) -> Answer:
+        if endpoint_of(request) == "injury_report":
+            raise NoAnswerError("timed out")
+        return reachable(request, timeout)
+
+    transport.get = get  # type: ignore[method-assign]
+    for at in (eastern(13, 9), eastern(13, 18, 45), START - 5 * MINUTE):
+        time.time = at
+        run(home, transport, time)
+    # Then it can, and each report takes ten seconds. The run that starts two minutes before the close
+    # has the day's reports to fetch: the closing minute comes and goes while it works.
+    transport.get = reachable  # type: ignore[method-assign]
+    slow_to_answer(transport, time, "injury_report", 10)
+    time.time = START - 2 * MINUTE
+    report = run(home, transport, time)
+
+    asked = transport.asked()
+    first = asked.index("odds")
+    assert asked[first : first + 3] == ["odds", "event_odds", "event_odds"]
+    assert 3 <= first < 12 and asked[-1] == "injury_report"
+    closing = [pull for pull in report.due if pull.source == odds.SOURCE]
+    assert {pull.slot_at for pull in closing} == {START - MINUTE} and len(closing) == 3
+    assert all(report.after[pull.key].status is Status.DONE for pull in closing)
+    assert time.now() > START and report.left == ()
+
+
+def test_the_props_of_a_listed_game_dont_wait_for_a_game_line_call_that_fails(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    for at in (eastern(13, 9), eastern(13, 18, 45)):
+        time.time = at
+        run(home, transport, time)
+    time.time = START - MINUTE
+    transport.instead["odds"] = [Answer(503, b"")] * 3
+    report = run(home, transport, time)
+    assert odds_asked(transport) == ["odds", "event_odds", "event_odds", "odds", "odds", "odds"]
+    closing = [pull for pull in report.due if pull.source == odds.SOURCE]
+    assert all(report.after[pull.key].status is Status.DONE for pull in closing)
+
+
+def test_props_are_left_for_a_later_run_when_their_host_cant_be_asked_soon(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    for at in (eastern(13, 9), eastern(13, 18, 45)):
+        time.time = at
+        run(home, transport, time)
+    time.time = START - MINUTE
+    rule = HostSettings(
+        min_gap_seconds=1,
+        max_gap_seconds=1,
+        timeout_seconds=20,
+        retry_after_seconds=[],
+        stop_after_failures=1,
+    )
+    Host(repo_paths(home), ODDS_HOST, rule, time).failed()
+    time.slept.clear()
+    report = run(home, transport, time)
+    assert odds_asked(transport) == [] and max(time.slept) <= 2
+    assert sorted(pull.endpoint for pull in report.left) == ["event_odds", "event_odds", "odds"]
+
+
+# An answer that isn't The Odds API's.
+
+
+def test_an_error_page_that_cost_nothing_is_asked_past_and_its_snapshot_is_bought_back(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 9, 58))
+    morning(home, transport, time)
+    # A machine in front of The Odds API answers 200 with a page of its own. The next minute it is gone.
+    page = Answer(200, b"<html>One moment</html>", {"Content-Type": "text/html"})
+    transport.instead["odds"] = [page]
+    time.time = eastern(13, 10)
+    first = run(home, transport, time)
+    assert [outcome.result for pull, outcome in first.ended if pull.source == odds.SOURCE] == [
+        Result.REJECTED
+    ]
+    time.time = eastern(13, 10, 1)
+    second = run(home, transport, time)
+    assert [outcome.result for pull, outcome in second.ended if pull.source == odds.SOURCE] == [Result.SAVED]
+
+    # At 10:15 it stays for the whole of the snapshot's five minutes.
+    transport.instead["odds"] = [page] * 5
+    for minute in range(15, 20):
+        time.time = eastern(13, 10, minute)
+        run(home, transport, time)
+        assert odds_asked(transport) == ["odds"]
+    time.time = eastern(14, 6, 5)
+    next_day = morning(home, transport, time)
+    where = planner.standings(repo_paths(home), next_day.days[0].plan, DAILY, time.now())
+    lost = next(pull for pull in odds_pulls(home) if pull.slot_at == eastern(13, 10, 15) and pull.timed)
+    assert (where[lost.key].status, where[lost.key].credits) == (Status.MISSED, None)
+    bought = [request.params["date"] for request in transport.requests if request.host == ODDS_HOST]
+    assert "2026-11-13T15:15:00Z" in bought and "2026-11-13T15:00:00Z" not in bought
+
+
+# When the books move a start.
+
+
+def test_the_closing_snapshots_follow_a_start_the_books_move_during_the_day(
+    home: Path, transport: SavedResponses
+) -> None:
+    """On 18 December 2026 the books moved Clippers at Heat from 7:10 PM to 8:10 PM at a quarter to six.
+    Its closing line was taken at 7:09 PM, an hour early."""
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    loaded = schedule.load(repo_paths(home), "2026-27")
+    assert loaded is not None
+    moved = next(game.game_id for game in loaded.games if game.day == FRIDAY)
+    early = START - timedelta(hours=1)
+    transport.odds.listed_wrong = {moved: (eastern(13, 17, 40), early - START)}
+
+    def closing() -> set[datetime]:
+        """The last snapshot planned for the game's props, and any planned before the start moved."""
+        found = {pull.slot_at for pull in odds_pulls(home) if pull.game_id == moved and pull.slot_at}
+        return found - {eastern(13, 17, 15), TIP - timedelta(minutes=15)}
+
+    for at in (eastern(13, 9), eastern(13, 9, 1)):
+        time.time = at
+        run(home, transport, time)
+    assert closing() == {early - MINUTE}
+    for at in (eastern(13, 17, 45), eastern(13, 17, 46)):
+        time.time = at
+        run(home, transport, time)
+    # The pull at the old time stays in the plan, and there is one at the new time.
+    assert closing() == {early - MINUTE, START - MINUTE}
+    time.time = START - MINUTE
+    report = run(home, transport, time)
+    assert moved in {pull.game_id for pull, outcome in report.ended if outcome.done}
+
+
+def test_the_last_minutes_before_a_start_dont_move_the_closing_snapshot_again(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    time.time = eastern(13, 9)
+    run(home, transport, time)
+    planned = {pull.key for pull in run(home, transport, time).plan.pulls if pull.source == odds.SOURCE}
+    # Four minutes before the start the books list it a minute later.
+    loaded = schedule.load(repo_paths(home), "2026-27")
+    assert loaded is not None
+    playing = [game.game_id for game in loaded.games if game.day == FRIDAY]
+    transport.odds.listed_wrong = dict.fromkeys(playing, (START + timedelta(hours=1), MINUTE))
+    time.time = START - 4 * MINUTE
+    run(home, transport, time)
+    time.time = START - MINUTE
+    report = run(home, transport, time)
+    assert {pull.key for pull in report.plan.pulls if pull.source == odds.SOURCE} == planned

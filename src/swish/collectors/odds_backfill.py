@@ -36,7 +36,6 @@ Nothing here prints. ``swish collect backfill odds`` does that.
 """
 
 import json
-import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -45,12 +44,21 @@ from enum import StrEnum
 
 from swish.archive import Companion, saved_on
 from swish.collectors import planner, plans
+from swish.collectors.alone import one_at_a_time
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Result, Retry
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import odds
 from swish.collectors.sources.odds import Catalog, Credits, Listed
 from swish.collectors.sources.schedule import Game, Schedule
-from swish.common import BackfillStepSettings, Clock, DailySettings, OddsSettings, Paths, PropsSettings
+from swish.common import (
+    BackfillStepSettings,
+    Clock,
+    DailySettings,
+    OddsSettings,
+    Paths,
+    PropsSettings,
+    add_lines,
+)
 
 # On a day the live collectors had, a snapshot from this long before a tip, or later, is near enough to
 # know what the books said of the game. It reaches the pre-tip snapshot of the days when that was taken
@@ -267,12 +275,7 @@ class Shelf:
             "at": at.astimezone(UTC).isoformat(),
             "detail": detail,
         }
-        file = self._paths.writable(self._paths.odds_backfill_log)
-        handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(handle, (json.dumps(line) + "\n").encode("utf-8"))
-        finally:
-            os.close(handle)
+        add_lines(self._paths.writable(self._paths.odds_backfill_log), json.dumps(line) + "\n")
 
     def _day(self, season: str, day: date) -> dict[_Key, tuple[Where, int | None]]:
         if (season, day) not in self._held:
@@ -530,6 +533,7 @@ def survey(
     return found, skipped
 
 
+@one_at_a_time("odds")
 def run(
     paths: Paths,
     rules: OddsSettings,

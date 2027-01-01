@@ -25,6 +25,7 @@ from tests.collectors.helpers import (
     SAVED_TEAM,
     SETTINGS,
     SavedResponses,
+    another_backfill,
     changed,
     eastern,
     saved,
@@ -678,3 +679,13 @@ def test_the_backfill_command_ends_with_an_error_when_the_host_stops_answering(
     assert "34 files: 4 saved, 1 failed, 29 not tried.\n" in output
     assert "stats.nba.com failed several requests in a row, so swish is leaving it alone until" in output
     assert "Run the same command again after that." in output
+
+
+def test_a_second_backfill_of_the_reference_files_is_refused_and_a_dry_run_is_not(
+    home: Path, transport: SavedResponses, typed: FakeClock
+) -> None:
+    with another_backfill(repo_paths(home), "reference"):
+        output = run("backfill", "reference", "--season", "2025-26", code=1)
+        assert "Another program is already running the reference backfill in test, and two at once" in output
+        assert transport.requests == []
+        assert "30 to fetch" in run("backfill", "reference", "--season", "2025-26", "--dry-run")

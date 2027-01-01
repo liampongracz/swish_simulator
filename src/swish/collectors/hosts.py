@@ -5,9 +5,10 @@ program that calls a host goes through ``Host.turn``, so the rules hold across p
 backfill can't double the pace of the morning run.
 
 - **One at a time:** a turn holds the host's lock, so a second program waits until the first has its answer.
-- **Pace:** a turn waits until the host's gap has passed since the last request ended, whoever made it.
+- **Pace:** a turn waits until the host's gap has passed since the last request ended, whoever made it. It
+  doesn't hold the lock while it waits, so a program with a longer gap never keeps another one from calling.
 - **Stopping:** after the set number of failed pulls in a row, the host is left alone for a while, and a
-  turn is refused with ``HostStoppedError`` until then.
+  turn is refused with ``HostStoppedError`` until then. The next pull that works wipes the stop out.
 - **Retries:** ``retry_at`` says when a failed pull may be tried again, or that it has run out of tries.
 
 The values for each host are in ``config/collectors.toml``. Nothing here makes a request: the caller
@@ -82,35 +83,48 @@ class Host:
 
     @contextmanager
     def turn(self) -> Iterator[None]:
-        """Hold the host for one request: wait for the lock, then for the gap, and make the request inside.
+        """Hold the host for one request: wait for the gap and for the lock, and make the request inside.
 
         Raises HostStoppedError, without waiting, while the host is being left alone.
         """
         if self._in_turn:
             raise CollectorError(f"A turn at {self.name} is already open. Finish it before starting another.")
-        with self._locked():
-            state = self.state()
-            now = self._clock.now()
-            if state.stopped_until is not None and now < state.stopped_until:
-                raise HostStoppedError(self.name, state.stopped_until)
-            gap = self._chance.uniform(self.rule.min_gap_seconds, self.rule.max_gap_seconds)
-            if state.last_request_at is not None:
-                # A clock that was set back must not make the wait longer than the gap itself.
-                since = max((now - state.last_request_at).total_seconds(), 0.0)
-                if since < gap:
-                    self._clock.sleep(gap - since)
-            self._in_turn = True
-            try:
-                yield
-            finally:
-                self._in_turn = False
-                # The gap runs from the end of a request, so a slow answer is not followed by a quick call.
-                self._write(replace(self.state(), last_request_at=self._clock.now()))
+        gap = self._chance.uniform(self.rule.min_gap_seconds, self.rule.max_gap_seconds)
+        # The request this turn has waited out the gap after.
+        waited_out: datetime | None = None
+        while True:
+            with self._locked():
+                state = self.state()
+                now = self._clock.now()
+                if state.stopped_until is not None and now < state.stopped_until:
+                    raise HostStoppedError(self.name, state.stopped_until)
+                wait = 0.0
+                if state.last_request_at is not None and state.last_request_at != waited_out:
+                    # A clock that was set back must not make the wait longer than the gap itself.
+                    wait = gap - max((now - state.last_request_at).total_seconds(), 0.0)
+                if wait <= 0:
+                    self._in_turn = True
+                    try:
+                        yield
+                    finally:
+                        self._in_turn = False
+                        # The gap runs from the end of a request, so a slow answer is not followed by a
+                        # quick call.
+                        self._write(replace(self.state(), last_request_at=self._clock.now()))
+                    return
+            # The wait is outside the lock. If another program calls the host meanwhile, this one waits
+            # out the gap after that call.
+            waited_out = state.last_request_at
+            self._clock.sleep(wait)
 
     def succeeded(self) -> None:
-        """Record that a pull from this host worked. May be called inside a turn or after it."""
+        """Record that a pull from this host worked. May be called inside a turn or after it.
+
+        It works again, so a stop that is over is forgotten. With it still there, a single failure weeks
+        later would read as a host that has kept failing ever since.
+        """
         with self._locked():
-            self._write(replace(self.state(), failures_in_a_row=0))
+            self._write(replace(self.state(), failures_in_a_row=0, stopped_until=None))
 
     def failed(self) -> datetime | None:
         """Record that a pull from this host failed. Returns the time the host is stopped until, if it is.

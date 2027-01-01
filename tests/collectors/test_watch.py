@@ -1,6 +1,7 @@
 """The watch on game files: a file that is missing or incomplete is asked for again once a day, listed
 as a gap when asking doesn't help, and asked for once more much later."""
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from tests.helpers import FakeClock, make_paths, repo_paths
 
 THURSDAY = date(2026, 11, 12)
 HUSTLE, MATCHUPS = "boxscorehustlev2", "boxscorematchupsv3"
+SUMMARY = "boxscoresummaryv3"
 ROTATION = "gamerotation"
 WITH_MINUTES = ("boxscoretraditionalv3", "boxscoreplayertrackv3", HUSTLE)
 NOT_THERE = "the away team has no players listed"
@@ -397,7 +399,7 @@ def test_a_file_listed_as_unavailable_is_asked_for_again_after_a_long_while(
     Fetcher(paths, SETTINGS, Archive(paths, time), transport, time).run(
         [planner.job_for(paths, pull) for pull in pulls]
     )
-    assert [gap.game_id for gap in watch.repaired(paths, schedules)] == [game]
+    assert [(each.gap.game_id, each.problem) for each in watch.repaired(paths, schedules)] == [(game, None)]
     assert watch.settle(paths, schedules, then, GAPS, time.now()) == watch.Settled()
     assert gaps.load(paths).unavailable("nba_stats", MATCHUPS, game)
 
@@ -502,3 +504,84 @@ def test_a_watch_that_breaks_leaves_the_daily_run_to_do_the_rest(
     assert report.settled == watch.Settled()
     # The run says what happened, once for the plan and once for the list.
     assert report.gap_problems == ["ValueError: a file it can't read"] * 2
+
+
+def no_duration(whole: Any) -> None:
+    whole["boxScoreSummary"]["duration"] = "0:00"
+
+
+def test_a_summary_listed_after_its_days_of_asking_gets_its_stand_in_the_next_morning(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.for_game[SUMMARY, game] = stats_file(SUMMARY, game, no_duration)
+    for day in range(13, 20):
+        report = morning(home, transport, day)
+        assert asked_for(transport, "boxscore", game) == 0, day
+    assert [(gap.endpoint, gap.kind) for gap in report.settled.listed] == [(SUMMARY, Kind.FLAWED)]
+
+    morning(home, transport, 20)
+    assert asking_again(home, 20) == [(game, "boxscore", "recheck")]
+    assert asked_for(transport, "boxscore", game) == 1
+    # One good copy is enough.
+    morning(home, transport, 21)
+    assert asking_again(home, 21) == [] and asked_for(transport, "boxscore", game) == 0
+
+
+def test_a_file_that_comes_after_all_with_little_in_it_stays_on_the_list_for_that(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.for_game[MATCHUPS, game] = stats_file(MATCHUPS, game, no_away_players)
+    rules = GapSettings(list_after_days=2, recheck_at_most=40, reask_after_days=7, reask_at_most=5)
+    paths = repo_paths(home)
+    for day in (13, 14):
+        report = morning(home, transport, day, rules)
+    [listed] = report.settled.listed
+    assert listed.kind is Kind.UNAVAILABLE
+
+    # Months later, in another season, the NBA answers with a file in which next to nothing was
+    # measured. It passes its check: every player is there.
+    def hardly_measured(whole: Any) -> None:
+        for side in ("awayTeam", "homeTeam"):
+            for player in whole["boxScoreMatchups"][side]["players"]:
+                player["matchups"] = player["matchups"][:1]
+
+    schedules = schedule.load_all(paths)
+    later = FakeClock(eastern(13, 6) + timedelta(days=300))
+    transport.for_game[MATCHUPS, game] = stats_file(MATCHUPS, game, hardly_measured)
+    playing = next(each for season in schedules for each in season.games if each.game_id == game)
+    again = Fetcher(paths, SETTINGS, Archive(paths, later), transport, later)
+    file = next(each for each in games.FILES if each.endpoint == MATCHUPS)
+    assert again.run([games.job_for(playing, file)])[0].done
+
+    settled = watch.settle(paths, schedules, later.now().date(), rules, later.now())
+    assert settled.listed == settled.withdrawn == []
+    [replaced] = settled.replaced
+    assert replaced == gaps.load(paths).of("nba_stats", MATCHUPS, game)
+    assert (replaced.kind, replaced.automatic) == (Kind.PARTIAL, True)
+    assert replaced.reason.startswith("It was measured for part of the game at most: ")
+    assert replaced.reason.endswith(
+        "It was listed as unavailable until the NBA answered with this copy, on 2027-09-09. Listed by swish."
+    )
+    # It is settled: the next run changes nothing.
+    assert watch.settle(paths, schedules, later.now().date(), rules, later.now()) == watch.Settled()
+
+
+def test_a_row_a_person_listed_says_what_is_wrong_with_a_file_that_came_after_all(
+    home: Path, transport: SavedResponses, by_hand: list[Gap]
+) -> None:
+    game, _ = thursdays(transport)
+    by_hand.append(replace(unavailable(game, date(2026, 11, 13)), endpoint=HUSTLE))
+    transport.for_game[HUSTLE, game] = stats_file(HUSTLE, game, all_zero)
+    report = morning(home, transport, 13)
+    assert report.settled == watch.Settled()
+    paths = repo_paths(home)
+    [row] = watch.repaired(paths, schedule.load_all(paths))
+    why = (
+        "it is listed as unavailable, and the archive now holds a copy that belongs on the list as hollow: "
+        "every hustle statistic is zero"
+    )
+    assert row.why == why
+    found = audit.audit(paths, THURSDAY, THURSDAY)
+    assert [each.why for each in found.stale] == [why] and found.new == ()

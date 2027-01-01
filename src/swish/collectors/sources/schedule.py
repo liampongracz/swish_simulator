@@ -152,7 +152,7 @@ def read(content: bytes) -> Schedule:
             for entry in entries
             if _GAME_ID.fullmatch(str(entry["gameId"])) and str(entry["gameId"])[2] in KINDS
         ]
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError("it is not valid JSON") from None
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise ValueError(

@@ -1,5 +1,6 @@
 """The fetcher carries out pulls at each host's pace, keeps what comes back and tries failures again."""
 
+import json
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Any, ClassVar
 
 import pytest
 import requests
+from pydantic import SecretStr
 
 from swish.archive import Archive, Pull, companion_files, read_content
 from swish.collectors.fetcher import (
@@ -31,7 +33,7 @@ from tests.collectors.helpers import (
     SavedResponses,
     clock,
 )
-from tests.helpers import FakeClock, repo_paths
+from tests.helpers import FAKE_KEY, FakeClock, repo_paths
 
 GAME = "0022600140"
 
@@ -322,3 +324,101 @@ def test_the_fetcher_says_when_a_host_can_next_be_asked(home: Path) -> None:
     assert runner.ready_at("official.nba.com") == asked + timedelta(minutes=10)
     time.advance(600)
     assert runner.ready_at("official.nba.com") is None
+
+
+def test_a_fetcher_that_is_used_all_day_asks_a_host_again_once_its_stop_is_over(home: Path) -> None:
+    transport, time = SavedResponses(), clock()
+    transport.instead["playbyplayv3"] = [Answer(500, b"")] * 3
+    fetch = fetcher(home, transport, time)
+    once = job("playbyplayv3", retry=False)
+    for _ in range(3):
+        (outcome,) = fetch.run([once])
+        assert outcome.result is Result.FAILED
+    until = fetch.stopped()["stats.nba.com"]
+    (outcome,) = fetch.run([once])
+    assert outcome.result is Result.STOPPED
+
+    time.time = until - timedelta(seconds=1)
+    assert fetch.run([once])[0].result is Result.STOPPED
+    time.time = until
+    transport.for_game["playbyplayv3", GAME] = b"{}"
+    assert fetch.run([once])[0].result is Result.SAVED and fetch.stopped() == {}
+
+
+def test_answers_that_repeat_the_key_stop_the_host_like_any_other_failure(home: Path) -> None:
+    transport, time = SavedResponses(), clock()
+    keyed = replace(job().request, key_from="odds_api", key_param="apiKey")
+    transport.instead["boxscoretraditionalv3"] = [Answer(200, FAKE_KEY.encode())] * 3
+    fetch = fetcher(home, transport, time)
+    outcomes = fetch.run([job(request=keyed)] * 4)
+    assert [outcome.result for outcome in outcomes] == [Result.FAILED] * 3 + [Result.STOPPED]
+    assert len(transport.requests) == 3 and set(fetch.stopped()) == {"stats.nba.com"}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "{key}",
+        "{capitals}",
+        "https://elsewhere.example/?apiKey={percent}&x=1",
+        "https%3A%2F%2Felsewhere.example%2F%3FapiKey%3D{percent}",
+    ],
+)
+def test_a_key_is_found_in_an_answer_however_it_is_written(home: Path, said: str) -> None:
+    percent = "".join(f"%{ord(letter):02x}" for letter in FAKE_KEY)
+    body = said.format(key=FAKE_KEY, capitals=FAKE_KEY.upper(), percent=percent)
+    keyed = replace(job().request, key_from="odds_api", key_param="apiKey")
+    transport, time = SavedResponses(), clock()
+    transport.instead["boxscoretraditionalv3"] = [
+        Answer(200, body.encode()),
+        Answer(200, b"{}", {"ETag": body}),
+        Answer(200, b'{"apiKey": "another, 100% %zz"}'),
+    ]
+    outcomes = fetcher(home, transport, time).run([job(request=keyed)] * 3)
+    assert [outcome.result for outcome in outcomes] == [Result.FAILED, Result.FAILED, Result.SAVED]
+
+
+def test_a_request_with_a_key_never_follows_a_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    followed: list[bool] = []
+
+    def get(self: requests.Session, url: str, **how: Any) -> _Response:
+        followed.append(how["allow_redirects"])
+        return _Response()
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    request = Request("api.the-odds-api.com", "https://api.the-odds-api.com/v4/x")
+    WebTransport().get(request, timeout=20)
+    WebTransport().get(replace(request, secret_params={"apiKey": SecretStr(FAKE_KEY)}), timeout=20)
+    assert followed == [True, False]
+
+
+def test_an_answer_the_check_cant_even_read_is_turned_down_and_the_next_job_goes_on(home: Path) -> None:
+    def check(content: bytes) -> str | None:
+        return str(json.loads(content)["games"]["rows"])
+
+    transport, time = SavedResponses(), clock()
+    transport.instead["boxscoretraditionalv3"] = [Answer(200, b'{"games": null}')]
+    first, second = fetcher(home, transport, time).run([job(check=check), job("gamerotation")])
+    assert (first.result, first.detail) == (Result.REJECTED, "its check could not read it (TypeError)")
+    assert second.result is Result.SAVED
+
+
+def test_a_program_with_a_gap_of_its_own_waits_after_its_own_requests_only(home: Path) -> None:
+    transport, time, paths = SavedResponses(), clock(), repo_paths(home)
+    slow = Fetcher(paths, SETTINGS, Archive(paths, time), transport, time, {"stats.nba.com": (60.0, 60.0)})
+    other = fetcher(home, transport, time)
+    began = time.now()
+    slow.run([job()])
+    time.advance(30)
+    # The other program keeps to the host's own pace, which has passed.
+    other.run([job("gamerotation")])
+    assert time.now() == began + timedelta(seconds=30)
+    # This one's minute runs from its own request, not from the other's.
+    slow.run([job("playbyplayv3")])
+    assert time.now() == began + timedelta(seconds=60)
+    # It still gives the host its own gap after another program's request.
+    time.advance(60)
+    other.run([job("gamerotation")])
+    asked = time.now()
+    slow.run([job()])
+    assert timedelta(seconds=1) <= time.now() - asked <= timedelta(seconds=2)

@@ -27,6 +27,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from swish.archive import Companion, read_content, saved_in_season, seasons
+from swish.collectors.alone import one_at_a_time
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import nba, reference
@@ -137,6 +138,7 @@ def _complete(files: Iterable[Ask]) -> bool:
     return all(ask.where is Where.SAVED for ask in files if ask.pull.endpoint in needed)
 
 
+@one_at_a_time("reference")
 def run(
     paths: Paths,
     rules: ReferenceSettings,

@@ -29,7 +29,6 @@ Nothing here prints. ``swish collect backfill injuries`` does that.
 """
 
 import json
-import os
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -38,11 +37,12 @@ from enum import StrEnum
 
 from swish.archive import saved_on, seasons
 from swish.collectors import planner, plans
+from swish.collectors.alone import one_at_a_time
 from swish.collectors.fetcher import Fetcher, Outcome, Result
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import injuries, nba, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, Clock, DailySettings, Paths, TimedSettings
+from swish.common import EASTERN, Clock, DailySettings, Paths, TimedSettings, add_lines
 
 # The run ends after this many requests in a row that got no usable answer,
 _MOST_FAILED = 5
@@ -171,14 +171,8 @@ def _note_not_there(paths: Paths, pulls: Iterable[PlannedPull], at: datetime) ->
         for key in map(_key_of, pulls)
         if key not in held
     ]
-    if not lines:
-        return
-    file = paths.writable(paths.injury_backfill_log)
-    handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(handle, "".join(lines).encode("utf-8"))
-    finally:
-        os.close(handle)
+    if lines:
+        add_lines(paths.writable(paths.injury_backfill_log), "".join(lines))
 
 
 def season_days(schedule: Schedule, first: date | None = None, last: date | None = None) -> list[date]:
@@ -193,11 +187,17 @@ def season_days(schedule: Schedule, first: date | None = None, last: date | None
 
 
 def left_to_live(paths: Paths, day: date, daily: DailySettings, now: datetime) -> bool:
-    """Whether a day belongs to the live collectors: it isn't over, or its own plan holds injury pulls."""
+    """Whether a day is still the live collectors': it isn't over, or the daily run has yet to finish with
+    a report in its plan. Once it has, a report they never got is the backfill's to ask for, as after a
+    day on which the host turned this computer away."""
     if now < planner.day_start(day + timedelta(days=1), daily):
         return True
     plan = plans.read_plan(paths, day)
-    return plan is not None and any(pull.collector == injuries.COLLECTOR for pull in plan.pulls)
+    if plan is None:
+        return False
+    reports = tuple(pull for pull in plan.pulls if pull.collector == injuries.COLLECTOR)
+    standings = planner.standings(paths, plan.model_copy(update={"pulls": reports}), daily, now)
+    return not all(standing.status.final for standing in standings.values())
 
 
 def plan_day(paths: Paths, season: str, day: date, rules: TimedSettings, not_there: set[_Key]) -> DayWork:
@@ -385,6 +385,7 @@ def _fetch_day(
     return fetched
 
 
+@one_at_a_time("injury")
 def run(
     paths: Paths,
     rules: TimedSettings,

@@ -33,7 +33,7 @@ def check(content: bytes) -> str | None:
     """Valid JSON with a list of games."""
     try:
         whole = json.loads(content)
-    except json.JSONDecodeError:
+    except ValueError:
         return "it is not valid JSON"
     if not isinstance(whole, dict) or not isinstance(whole.get("games"), list):
         return "it has no list of games"

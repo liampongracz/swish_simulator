@@ -509,7 +509,8 @@ def test_the_game_files_item_warns_of_a_row_of_the_list_that_no_longer_holds(
     assert item.message == (
         f"1 row of the list of known gaps no longer holds ({MONDAY} AWY at HOM, tracking box score: it is "
         "listed as hollow, and the audit finds nothing wrong with it). Take each out of "
-        "database/seeds/ops.source_gaps.csv."
+        "database/seeds/ops.source_gaps.csv, or change its kind if the copy "
+        "still has something wrong."
     )
     assert item.value["stale"] == [
         {
@@ -854,3 +855,57 @@ def test_the_drift_item_warns_of_a_file_nobody_has_written_for_days(runtime: Run
     runtime.paths.drift_file.write_text("{", encoding="utf-8")
     [broken] = [item for item in health.summarize(runtime, DAY, SEVEN) if item.item == "drift"]
     assert broken.status == "fail"
+
+
+def reports_pulled(runtime: Runtime, came: int, not_there: int) -> None:
+    """Yesterday's plan with injury reports only, and how many of them the host had."""
+    planned = [
+        PlannedPull(
+            collector="injuries", source="nba_injury", endpoint="injury_report", season="2026-27",
+            params={"report": str(number)}, slot_at=eastern(9, 0, day=YESTERDAY) + number * MINUTE,
+            due_at=eastern(9, 0, day=YESTERDAY), timed=True, retry_at=(eastern(9, 10, day=YESTERDAY),),
+            reason="scheduled",
+        )
+        for number in range(came + not_there)
+    ]  # fmt: skip
+    plan = plans.write_plan(runtime.paths, YESTERDAY, planned, True, SEVEN)
+    for number, pull in enumerate(plan.pulls):
+        path = f"nba_injury/{number}.pdf" if number < came else None
+        if path is not None:
+            file = runtime.paths.archive / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"%PDF")
+        tried = Attempt(
+            pull_id=pull.pull_id, at=eastern(9, 11, day=YESTERDAY), path=path, absent=path is None,
+            result="saved" if path else "failed", detail="" if path else "no such file (403)",
+        )  # fmt: skip
+        plans.record_attempt(runtime.paths, YESTERDAY, tried)
+
+
+def test_the_pulls_item_warns_when_the_host_says_it_has_few_of_a_game_days_injury_reports(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game = schedule.Game(EARLY, "2026-27", YESTERDAY, "BOS", "PHI", schedule.FINISHED)
+    games_on = [schedule.Schedule("2026-27", (game,), 1)]
+    monkeypatch.setattr(schedule, "load_all", lambda paths: games_on)
+    reports_pulled(runtime, came=0, not_there=57)
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert (item.status, item.message) == (
+        "warn",
+        "The NBA's host said it doesn't have 57 of yesterday's 57 injury reports, which is also how it turns "
+        "a computer away. Once it answers again, `uv run swish live collect backfill injuries --from "
+        f"{YESTERDAY} --to {YESTERDAY}` fetches them.",
+    )
+    # On a day without games, as in the All-Star break, the NBA issues none.
+    monkeypatch.setattr(schedule, "load_all", lambda paths: [])
+    assert health.pulls(runtime, DAY, SEVEN).status == "ok"
+
+
+def test_one_injury_report_the_nba_never_issued_is_no_warning(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game = schedule.Game(EARLY, "2026-27", YESTERDAY, "BOS", "PHI", schedule.FINISHED)
+    monkeypatch.setattr(schedule, "load_all", lambda paths: [schedule.Schedule("2026-27", (game,), 1)])
+    reports_pulled(runtime, came=56, not_there=1)
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert (item.status, item.value["by_status"]) == ("ok", {"done": 56, "unavailable": 1})

@@ -9,7 +9,7 @@ from swish.collectors import planner, plans
 from swish.collectors.planner import Status
 from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import schedule
-from swish.common import Paths
+from swish.common import EASTERN, Paths
 from tests.archive.helpers import json_reply
 from tests.collectors.helpers import DAILY, TIMED, eastern, schedule_file
 from tests.helpers import FakeClock, repo_paths
@@ -427,3 +427,47 @@ def test_a_referee_page_not_posted_yet_is_asked_for_again_after_ten_minutes(home
     # Once the next hourly poll is due, that one carries on asking and this one is closed.
     standing = planner.judge(paths, poll, turned_down, DAILY, first + minutes(60))
     assert (standing.status, standing.last_error) == (Status.UNAVAILABLE, reason)
+
+
+def odds_pull(paths: Paths, slot: datetime) -> PlannedPull:
+    wanted = PlannedPull(
+        collector="odds", source="odds_api", endpoint="odds", season="2026-27", game_date=START.date(),
+        slot_at=slot, reason="scheduled", due_at=slot, timed=True, expires_at=slot + minutes(5),
+        retry_turned_down_seconds=8 * 86400,
+    )  # fmt: skip
+    return plans.write_plan(paths, START.date(), [wanted], False, START).pulls[0]
+
+
+def test_an_odds_answer_that_cost_nothing_is_a_failure_and_one_that_cost_credits_is_not(home: Path) -> None:
+    paths = repo_paths(home)
+    slot = eastern(13, 10)
+    pull = odds_pull(paths, slot)
+
+    def where(cost: int | None, at: datetime) -> planner.Standing:
+        paths.attempts_file(START.date()).unlink(missing_ok=True)
+        tried = Attempt(
+            pull_id=pull.pull_id, at=slot + minutes(1), result="rejected", detail="x", credits=cost
+        )
+        plans.record_attempt(paths, START.date(), tried)
+        plan = plans.read_plan(paths, START.date())
+        assert plan is not None
+        return planner.standings(paths, plan, DAILY, at)[pull.key]
+
+    for nothing in (None, 0):
+        # The next run asks again, and if nothing of the snapshot is had, the next morning buys it back.
+        assert where(nothing, slot + minutes(2)).due(slot + minutes(2))
+        assert where(nothing, slot + minutes(6)).status is Status.MISSED
+    assert not where(30, slot + minutes(2)).due(slot + minutes(2))
+    assert where(30, slot + minutes(6)).status is Status.UNAVAILABLE
+
+
+def test_a_collecting_day_keeps_its_start_when_the_clocks_change() -> None:
+    # Clocks go back at 2 AM on 1 November 2026, and forward at 2 AM on 14 March 2027.
+    for year, month, day in ((2026, 11, 1), (2027, 3, 14)):
+        sunday = date(year, month, day)
+        before = datetime(year, month, day, 5, 59, tzinfo=EASTERN)
+        assert planner.collecting_day(before, DAILY) == sunday - timedelta(days=1)
+        assert planner.collecting_day(before + minutes(1), DAILY) == sunday
+        assert planner.day_start(sunday, DAILY) == before + minutes(1)
+        night = datetime(year, month, day, 0, 30, tzinfo=EASTERN)
+        assert planner.collecting_day(night, DAILY) == sunday - timedelta(days=1)

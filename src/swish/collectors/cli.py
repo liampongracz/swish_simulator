@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
 
@@ -76,10 +77,42 @@ def keep_awake() -> "subprocess.Popen[bytes] | None":
     return subprocess.Popen([tool, "-i", "-s", "-w", str(os.getpid())])
 
 
-def _fetcher(runtime: Runtime, clock: Clock | None = None, settings: Settings | None = None) -> Fetcher:
+@dataclass(frozen=True)
+class _Pace:
+    """How fast one run calls the hosts. Only that run is paced so, not the other programs."""
+
+    settings: Settings
+    # For a host the run calls at a pace of its own: the least and the most seconds it waits after its
+    # last request. Another program can call the host meanwhile, at the host's own pace.
+    own: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+
+    def gap(self, name: str) -> float:
+        """The seconds between two of the run's requests to a host, on average."""
+        rule = self.settings.collectors.hosts[name]
+        low, high = self.own.get(name, (rule.min_gap_seconds, rule.max_gap_seconds))
+        return (low + high) / 2
+
+
+def _own_gap(settings: Settings, name: str, gap: float | None) -> _Pace:
+    """A run that waits ``gap`` seconds between two requests to one host, longer or shorter than the
+    host's own gap. A shorter one stands in for it, also after another program's request."""
+    if gap is None:
+        return _Pace(settings)
+    rule = settings.collectors.hosts[name]
+    update = {
+        "min_gap_seconds": min(rule.min_gap_seconds, gap),
+        "max_gap_seconds": min(rule.max_gap_seconds, gap),
+    }
+    hosts = {**settings.collectors.hosts, name: rule.model_copy(update=update)}
+    collectors = settings.collectors.model_copy(update={"hosts": hosts})
+    return _Pace(settings.model_copy(update={"collectors": collectors}), {name: (gap, gap)})
+
+
+def _fetcher(runtime: Runtime, clock: Clock | None = None, pace: _Pace | None = None) -> Fetcher:
     clock = clock or new_clock()
+    pace = pace or _Pace(runtime.settings)
     archive = Archive(runtime.paths, clock, written_by=runtime.checkout.commit)
-    return Fetcher(runtime.paths, settings or runtime.settings, archive, new_transport(), clock)
+    return Fetcher(runtime.paths, pace.settings, archive, new_transport(), clock, pace.own)
 
 
 def _load_manifest(paths: Paths) -> None:
@@ -93,12 +126,9 @@ def _load_manifest(paths: Paths) -> None:
         )
 
 
-def _estimate(runtime: Runtime, hosts: Counter[str], settings: Settings | None = None) -> str:
-    """How many requests go to each host, and how long they take at each host's pace."""
-    seconds = 0.0
-    for name, count in hosts.items():
-        rule = (settings or runtime.settings).collectors.hosts[name]
-        seconds += count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
+def _estimate(pace: _Pace, hosts: Counter[str]) -> str:
+    """How many requests go to each host, and how long they take at the run's pace."""
+    seconds = sum(count * (pace.gap(name) + _ANSWER_SECONDS) for name, count in hosts.items())
     listed = ", ".join(f"{count:,} from {name}" for name, count in sorted(hosts.items()))
     return f"{listed}. That takes {_minutes(seconds)}."
 
@@ -215,28 +245,21 @@ _AFTER_BLOCK_SECONDS = 30
 _GAP_SPREAD_SECONDS = 2.0
 
 
-def _paced(
-    settings: Settings, hosts: Iterable[str], gap: float | None, stop_for: int | None = None
-) -> Settings:
-    """The settings for one run: at least ``gap`` seconds between two requests to each of ``hosts``, and
-    a host left alone for ``stop_for`` seconds after failures in a row.
-
-    A host whose own gap is longer keeps it. Only this run is paced so, not the other programs.
-    """
-    if gap is None and stop_for is None:
-        return settings
+def _paced(settings: Settings, hosts: Iterable[str], gap: float | None, stop_for: int | None = None) -> _Pace:
+    """The pace of one run: at least ``gap`` seconds between two requests to each of ``hosts``, and a
+    host left alone for ``stop_for`` seconds after failures in a row. A host whose own gap is longer
+    keeps it."""
     rules = dict(settings.collectors.hosts)
+    own: dict[str, tuple[float, float]] = {}
     for name in hosts:
         rule = rules[name]
-        update: dict[str, float | int] = {}
         if gap is not None:
-            update["min_gap_seconds"] = max(rule.min_gap_seconds, gap)
-            update["max_gap_seconds"] = max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS)
+            longest = max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS)
+            own[name] = (max(rule.min_gap_seconds, gap), longest)
         if stop_for is not None:
-            update["stop_for_seconds"] = stop_for
-        rules[name] = rule.model_copy(update=update)
+            rules[name] = rule.model_copy(update={"stop_for_seconds": stop_for})
     collectors = settings.collectors.model_copy(update={"hosts": rules})
-    return settings.model_copy(update={"collectors": collectors})
+    return _Pace(settings.model_copy(update={"collectors": collectors}), own)
 
 
 @app.command("games")
@@ -304,7 +327,7 @@ def games_command(
 
         jobs = plan.jobs
         hosts = sorted({job.request.host for job in jobs})
-        settings = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
+        pace = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
         gone = f", {plan.unavailable:,} unavailable at the NBA" if plan.unavailable else ""
         typer.echo(
             f"{span}: {_many(len(plan.games), 'finished game')}, "
@@ -312,7 +335,7 @@ def games_command(
             f"{plan.held:,} already saved{gone}, {len(jobs):,} to fetch."
         )
         if jobs:
-            typer.echo(f"  {_estimate(runtime, Counter(job.request.host for job in jobs), settings)}")
+            typer.echo(f"  {_estimate(pace, Counter(job.request.host for job in jobs))}")
         if plan.not_finished and rounds == 1:
             typer.echo(
                 f"  {_many(len(plan.not_finished), 'game')} in these dates "
@@ -342,7 +365,7 @@ def games_command(
                 typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
 
         began = clock.now()
-        outcomes, stopped = _fetch_games(runtime, settings, clock, plan.games, jobs)
+        outcomes, stopped = _fetch_games(runtime, pace, clock, plan.games, jobs)
         counts = Counter(outcome.result for outcome in outcomes)
         typer.echo(
             f"{_many(len(outcomes), 'file')}: "
@@ -385,7 +408,7 @@ def games_command(
 
 
 def _fetch_games(
-    runtime: Runtime, settings: Settings, clock: Clock, planned: Sequence["GamePlan"], jobs: Sequence[Job]
+    runtime: Runtime, pace: _Pace, clock: Clock, planned: Sequence["GamePlan"], jobs: Sequence[Job]
 ) -> tuple[list[Outcome], dict[str, datetime]]:
     """Fetch one round of game files, with a line for each game as its last file ends.
 
@@ -423,7 +446,7 @@ def _fetch_games(
                 pull = each.job.pull
                 typer.echo(f"      {names[pull.source, pull.endpoint]}: {each.detail}")
 
-    fetcher = _fetcher(runtime, clock, settings)
+    fetcher = _fetcher(runtime, clock, pace)
     try:
         outcomes = fetcher.run(jobs, report, on_retry=_retry_note)
     finally:
@@ -911,7 +934,9 @@ def daily_command(
                 )
             hosts.update(planner.host_of(pull) for pull in work.to_fetch)
         if hosts:
-            typer.echo(f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(runtime, hosts)}")
+            typer.echo(
+                f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(_Pace(runtime.settings), hosts)}"
+            )
         if odds_rules is None:
             note = _left_out_note(runtime, report.today, report_time)
             if note is not None:
@@ -1006,6 +1031,11 @@ def daily_command(
         typer.echo(
             f"Listed as a gap after {asked} days of asking: {gap.game_date} {gap.game}, "
             f"{names.get((gap.source, gap.endpoint), gap.endpoint)} ({gap.kind}). {gap.reason}"
+        )
+    for gap in report.settled.replaced:
+        typer.echo(
+            f"The NBA answered with a file it didn't have before, and it is listed as {gap.kind} now: "
+            f"{gap.game_date} {gap.game}, {names.get((gap.source, gap.endpoint), gap.endpoint)}. {gap.reason}"
         )
     for gap in report.settled.withdrawn:
         typer.echo(
@@ -1563,13 +1593,8 @@ def backfill_odds_command(
             "same, add --spend. --dry-run prints the cost and buys nothing."
         )
     pace = gap if gap is not None else rules.backfill.gap_seconds
-    host_rule = runtime.settings.collectors.hosts[odds.HOST]
-    hosts = dict(runtime.settings.collectors.hosts)
-    hosts[odds.HOST] = host_rule.model_copy(update={"min_gap_seconds": pace, "max_gap_seconds": pace})
-    collectors = runtime.settings.collectors.model_copy(update={"hosts": hosts})
-    settings = runtime.settings.model_copy(update={"collectors": collectors})
     clock = new_clock()
-    fetcher = _fetcher(runtime, clock, settings)
+    fetcher = _fetcher(runtime, clock, _own_gap(runtime.settings, odds.HOST, pace))
     keep = rules.backfill.keep_credits
 
     def days_of(works: Sequence[DayWork]) -> str:
@@ -1849,17 +1874,9 @@ def backfill_injuries_command(
             )
         schedules = [found for found in loaded.values() if found is not None]
 
-    settings = runtime.settings
-    host_rule = settings.collectors.hosts[nba.INJURY_HOST]
-    if gap is not None:
-        hosts = dict(settings.collectors.hosts)
-        hosts[nba.INJURY_HOST] = host_rule.model_copy(update={"min_gap_seconds": gap, "max_gap_seconds": gap})
-        host_rule = hosts[nba.INJURY_HOST]
-        settings = settings.model_copy(
-            update={"collectors": settings.collectors.model_copy(update={"hosts": hosts})}
-        )
-    pace = (host_rule.min_gap_seconds + host_rule.max_gap_seconds) / 2
-    fetcher = _fetcher(runtime, clock, settings)
+    own = _own_gap(runtime.settings, nba.INJURY_HOST, gap)
+    pace = own.gap(nba.INJURY_HOST)
+    fetcher = _fetcher(runtime, clock, own)
 
     def where_words(where: Counter[str]) -> str:
         return ", ".join(f"{where[each]:,} {each.value}" for each in Where if where[each]) or "none"
@@ -2009,8 +2026,8 @@ def backfill_reference_command(
             raise CollectorError(
                 f'"{name}" is not a season the backfill covers. It fetches {covered[0]} to {covered[-1]}.'
             )
-    settings = _paced(runtime.settings, [nba.STATS_HOST], gap)
-    fetcher = _fetcher(runtime, clock, settings)
+    pace = _paced(runtime.settings, [nba.STATS_HOST], gap)
+    fetcher = _fetcher(runtime, clock, pace)
 
     def where_words(where: Counter[Where]) -> str:
         return ", ".join(f"{where[each]:,} {each.value}" for each in Where if where[each])
@@ -2026,8 +2043,7 @@ def backfill_reference_command(
     def to_fetch_line(asks: Sequence[reference_backfill.Ask]) -> None:
         count = sum(1 for ask in asks if ask.where is Where.TO_FETCH)
         if count:
-            rule = settings.collectors.hosts[nba.STATS_HOST]
-            seconds = count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
+            seconds = count * (pace.gap(nba.STATS_HOST) + _ANSWER_SECONDS)
             typer.echo(
                 f"To fetch: {_many(count, 'file')} from {nba.STATS_HOST}. That takes {_minutes(seconds)}."
             )

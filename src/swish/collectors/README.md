@@ -37,6 +37,7 @@ built.
 | `credits.py` | Adds up a day's odds calls: planned, charged, and how close each closing snapshot came. |
 | `odds_backfill.py` | The odds backfill: past seasons' game lines and props, bought step by step from the historical endpoints. |
 | `injury_backfill.py` | The injury report backfill: past seasons' reports, fetched from the NBA's server day by day. |
+| `alone.py` | The lock that keeps two backfills of the same kind from running at once. |
 | `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
 | `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
 | `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
@@ -107,7 +108,7 @@ The status is worked out from the files each time, never stored and trusted:
 | `unchanged` | It was fetched and found the same as the last saved copy. |
 | `pending` | Not tried yet, or its host was being left alone. |
 | `failed` | Tried without success. The next run tries it again. |
-| `unavailable` | The source has nothing for it. Its response still failed its check a day after it first did, or the source still said it has no such file at the last time set for asking, or its time passed with the source answering and never having it. |
+| `unavailable` | The source has nothing for it. Its response still failed its check a day after it first did, or it failed its check and was charged for, or the source still said it has no such file at the last time set for asking, or its time passed with the source answering and never having it. |
 | `missed` | Its time passed without the source being reached. A poll of a page that is overwritten can't be made up. |
 
 - **A file that fails its check**, such as a box score that isn't out yet, is tried again by the first
@@ -146,7 +147,7 @@ plan beside the morning's, each with the minute it is due:
 | --- | --- | --- |
 | Injury reports | One PDF for every quarter of an hour from 9:00 AM to 11:00 PM Eastern. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report asked for. |
 | Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 10 minutes before each tip. | Only a copy that differs from the last one saved. |
-| Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it shows the day's date it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
+| Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it lists the day's officials it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
 | Transaction log | Once at 4:30 PM Eastern on a game day, beside the morning's pull, so that a move made during the day reaches the 5:00 PM run. Missed if it can't be made by 5:00 PM. | Only a copy that differs from the morning's. |
 
 The times are in `config/collectors.toml` under `[timed]`, and the transaction log's under `[reference]`. A day without games has injury reports only.
@@ -155,6 +156,10 @@ and what little is filed overnight is in the 9:00 AM report.
 
 - **A run never waits.** It reads the plan file, fetches what is due and ends. A failed request is left
   for the next run, and so is a pull whose host can't be asked yet. One timed run works at a time.
+- **Odds go first**: the game lines, then the props, then the polls and the injury reports. A closing
+  snapshot has one minute, and a page that gives no answer takes half a minute to fail. When an odds
+  pull comes due while a run is still at the polls or the reports, such as after a night the laptop
+  slept through, the run fetches it before it goes on with them.
 - **A poll belongs to its minute.** Once the next poll is due, an earlier one that didn't happen is
   `missed`, and `swish collect plan` counts it. The page has been overwritten, so it can't be made up.
 - **An injury report can be fetched late.** The files stay on the NBA's server, so tomorrow's
@@ -171,9 +176,10 @@ and what little is filed overnight is in the 9:00 AM report.
   leave it. It sleeps until the next pull is due, prints a line for each pull, keeps the Mac awake
   while the lid is open, and ends five minutes after the last tip. Ctrl-C stops it, and starting it
   again carries on.
-- **The referee page's check is a loose one.** Nobody had saved the page when this was written, so a
-  copy is kept when it shows the day's date in any usual form. A copy that doesn't is kept under the
-  archive's `_rejected` folder, which is where to look if a game day ends with no referee page saved.
+- **The referee page has the day's date before it has the officials.** At 8:45 AM it usually shows
+  today's date over an empty table, and the table is filled in around 9:00 AM. So a copy is kept once the
+  page's NBA section shows the day's date and names at least one official. A copy that doesn't is kept
+  under the archive's `_rejected` folder, and the page is asked for again 10 minutes later.
 
 ## Odds and credits
 
@@ -201,9 +207,13 @@ by their group. A planned pull holds its books and markets, so a plan file says 
 
 - **The books' start time.** The NBA lists a game on the hour or the half hour. The books usually have
   it start 10 minutes later, and take bets until then. The last two game-line snapshots and the closing
-  props are planned around the books' time, which is read from the day's first saved response that
-  lists the game. They join the plan after that first response, so the morning's plan is two
+  props are planned around the books' time, which is read from the day's newest saved response that
+  lists the game. They join the plan after the first such response, so the morning's plan is two
   snapshots short for each tip time. A game the books never list gets none.
+- **When the books move a start**, the last snapshots move with it. Of the first 268 games collected
+  live, 25 were moved by more than five minutes after they were first listed, one by an hour. The pulls
+  at the old time stay in the plan, so such a day has a few more calls. In the last five minutes before
+  a start the books set the minute the game really starts, and that moves nothing.
 - **Runs are priced 15 minutes after their cutoffs**, once the market has had time to see the news a
   run has read (`docs/decisions/2026-11-30-the-cutoff-and-the-price.md`). The morning cutoff is 10:00
   AM. A game's afternoon cutoff is 5:00 PM, or 60 minutes before its tip if that is earlier, so most
@@ -223,14 +233,17 @@ by their group. A planned pull holds its books and markets, so a plan file says 
   `state/odds_credits.json`. While fewer remain than `reserve_credits`, the snapshots that aren't
   labeled are held back. Labeled snapshots and props still go out.
 - **Props need the game's ID** at The Odds API, which comes from a saved game-line response. The
-  game-line call of a minute goes first and each game's prop call follows, a second apart.
+  game-line call of a minute goes first and each game's prop call follows, a second apart. If the
+  game-line call fails, the props of the games listed already don't wait for its next try.
 - **A failed call** is tried again after 5, 15 and 30 seconds. A refused key or an empty balance fails
   at once, with The Odds API's own code, such as `OUT_OF_USAGE_CREDITS`.
-- **An answer that fails its check** was charged all the same. It is kept under `_rejected`, never
-  asked for again and never bought back.
+- **An answer that fails its check** is kept under `_rejected`. If it was charged, it is never asked for
+  again and never bought back. One that cost nothing, such as an error page that isn't The Odds API's
+  own, is asked for again by the next run, and a labeled snapshot is bought back the next morning.
 - **The key never reaches a file.** A request names the settings table that holds the key, and the
   fetcher adds it as the request is sent. It is not in a plan, an archive file, a companion file, an
-  attempts file or anything a command prints. An answer that repeats the key is not kept.
+  attempts file or anything a command prints. An answer that repeats the key, as it is or encoded, is
+  not kept. A request with a key follows no redirect, which would take the key to another address.
 
 ## The odds backfill
 
@@ -302,10 +315,13 @@ unless `--spend` is given, which is for a day or two while testing.
   day's second round is held against the credits too, and so is every call, since the live collectors
   spend from the same credits meanwhile.
 - **Pace.** `gap_seconds` is the wait between two calls, 0.1 seconds, and `--gap` changes it for one
-  run. The backfill shares the host's lock with the live snapshots, so a live call waits for one
-  backfill call at most. A call that gets no usable answer, such as one refused for coming too fast,
+  run. The backfill shares the host's lock with the live snapshots, and holds it only while it calls
+  and not while it waits. So a live call waits for one backfill call at most, whatever the `--gap`. A call that gets no usable answer, such as one refused for coming too fast,
   is tried again after 5, 15 and 30 seconds, and the next call waits 5 seconds. The run ends at the
   first call that fails every try, and after three answers in a row that fail their check.
+- **One at a time.** A second odds backfill in the same environment ends at once with an error, before
+  it spends anything. Two would find the same calls to buy and pay for them twice. `--dry-run` works
+  meanwhile. The injury and the reference backfill do the same, each for itself.
 - **While it runs**, the Mac is kept awake as long as its lid is open. A deploy waits for live
   programs to end, so stop the backfill with Ctrl-C before deploying and start it again after.
 
@@ -328,9 +344,10 @@ what the model of who plays is fitted on, and what a backtest reads as of its cu
   (`05PM`), so such a day has 15. Since then there is one every 15 minutes (`05_15PM`), and a day has 57.
 - **Which days.** Each season from the day before its first game, since teams file the day before they
   play, to the day of its last. Without options, every season from `injury_history_from` to this one.
-  `--season` names seasons, and `--from` and `--to` narrow it to dates. A day whose own plan holds
-  injury pulls was collected live and is left to the daily run's catch-up, and so is a day that isn't
-  over.
+  `--season` names seasons, and `--from` and `--to` narrow it to dates. A day collected
+  live is left to the daily run until that has finished with each of its reports, and so is a day that
+  isn't over. After that the backfill asks for the reports the live run never got, as on a day the host
+  turned the computer away.
 - **The schedule comes first.** A season's days come from its saved schedule, so the command names any
   season whose schedule isn't saved in this copy and stops.
 - **Nothing is fetched twice.** A report is done when the archive holds it, whether the backfill or a
@@ -503,7 +520,7 @@ request every 1 to 2 seconds.
 | Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
 | Lineups file | It is valid JSON with a list of games. |
 | Transaction log | It is valid JSON with a list of 5,000 transactions or more, each with its kind, its day, its team, its player and its description. The log held 10,156 in November 2026. |
-| Referee page | It shows the day's date. |
+| Referee page | It has a section for the NBA's assignments that shows the day's date and names at least one official. A section of another league, such as the G League, doesn't count. |
 
 ## Files the NBA doesn't have
 
@@ -550,8 +567,10 @@ the audit finds something wrong with, and the list has no row for it:
   doesn't count. The row says what the newest copy has wrong, or why the answers were turned down, and
   on which days it was asked for. From then on the file is a known gap and is no longer asked for.
 - **It asks once more every 90 days** for a file listed as unavailable, up to 5 a day. If the NBA has it
-  now, a row swish listed is taken off the list, and a row a person listed is named in the morning
-  message, to be taken out of the seed file.
+  now, the audit looks at the copy. When it is a good one, a row swish listed is taken off the list. When
+  next to nothing in it was measured, or a part is wrong, the row is changed to `hollow`, `partial` or
+  `flawed`, so its zeros are never read as real. A row a person listed is named in the morning message
+  with what to change in the seed file.
 - **It never lists many files at once.** When more than 40 files are open, none is listed, and the
   morning message says so. That many at once is a change at the NBA or a mistake in a check, and a
   person should look before the list grows by that much.
@@ -577,7 +596,9 @@ time, the length, the attendance, the arena, the officials, the score by period 
 players. It lacks the broadcasters, the last five meetings and the season averages. It is fetched once
 the archive holds a turned-down copy of the summary and no good one, or the list has a row for the
 summary, such as one whose duration is 0:00: by the next `collect games` over the date, or by the next
-daily run, which adds the pull to the day's plan. It is not fetched for any other game.
+daily run, which adds the pull to the day's plan. That holds for any game of the season, so a summary
+swish lists after a week of asking gets its stand-in the next morning. It is not fetched for any other
+game.
 
 **The audit** reads the saved files of a range of dates and fetches nothing. In dev it reads the live
 archive, which is the archive of record:
@@ -667,9 +688,13 @@ else:
 
 - **One at a time:** a turn holds a lock file for the host under `data/<environment>/state/hosts`, so two
   jobs never call a host together and the backfill can't double the pace of the morning run.
-- **Pace:** the gap is counted from the end of the last request, whichever program made it.
+- **Pace:** the gap is counted from the end of the last request, whichever program made it. A turn waits
+  it out without the lock, so a program that waits long never keeps another from its call.
+- **A longer gap for one run**, as `--gap` gives, is counted from that run's own last request. Other
+  programs call the host at its own pace meanwhile.
 - **Stopping:** after the set number of failed pulls in a row, a turn raises `HostStoppedError` at once
-  until the stop is over. Nothing sleeps through a stop.
+  until the stop is over. Nothing sleeps through a stop. The first pull that works after it clears the
+  stop.
 - **Retries:** `retry_at` only says when. The fetcher decides what to do in the meantime.
 - **The values** for each host are in `config/collectors.toml`, taken from the design's "Pace, retries and
   blocks" table. A host with no table there is refused.

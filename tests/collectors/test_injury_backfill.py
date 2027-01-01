@@ -2,6 +2,7 @@
 and a host that refuses isn't mistaken for a report that doesn't exist."""
 
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -10,12 +11,20 @@ from typer.testing import CliRunner
 
 from swish.archive import Archive, Companion, saved_on
 from swish.cli import app
-from swish.collectors import cli, injury_backfill
+from swish.collectors import cli, daily, injury_backfill, timed
 from swish.collectors.fetcher import Answer, Fetcher, NoAnswerError, Request
 from swish.collectors.injury_backfill import Ended, Report, Where
 from swish.collectors.sources import injuries, nba, schedule
 from swish.common import SwishError, TimedSettings
-from tests.collectors.helpers import DAILY, SETTINGS, TIMED, SavedResponses, eastern, two_games_a_day
+from tests.collectors.helpers import (
+    DAILY,
+    SETTINGS,
+    TIMED,
+    SavedResponses,
+    another_backfill,
+    eastern,
+    two_games_a_day,
+)
 from tests.helpers import FakeClock, repo_paths
 
 THURSDAY, FRIDAY, SATURDAY = date(2026, 11, 12), date(2026, 11, 13), date(2026, 11, 14)
@@ -541,3 +550,59 @@ def test_the_command_asks_again_for_what_was_written_down_as_not_there(
     assert "57 reports: 8 to fetch, 49 saved\n" in dry
     assert run("backfill", "injuries", *FRIDAY_ONLY, "--recheck-not-there").endswith("8 reports: 8 saved.\n")
     assert len(saved(home)) == 57
+
+
+def test_a_live_day_on_which_the_host_turned_the_computer_away_can_be_fetched_later(
+    home: Path, transport: SavedResponses
+) -> None:
+    paths, night = repo_paths(home), FakeClock(eastern(13, 6, 5))
+    daily.run(paths, DAILY, fetcher(home, transport, night), night, timed=EVENING)
+    transport.reports_refused = True
+    night.time = eastern(13, 23, 30)
+    timed.run(paths, DAILY, EVENING, fetcher(home, transport, night), night)
+    assert saved(home) == []
+    # While the day goes on it is the live collectors'.
+    assert injury_backfill.left_to_live(paths, FRIDAY, DAILY, night.now())
+
+    transport.reports_refused = False
+    later = FakeClock(eastern(14, 9))
+    report = fetch(home, transport, later)
+    assert report.left_to_live == []
+    assert names(transport) == [f"2026-11-13_{name}" for name in EVENING_NAMES]
+    assert results(report) == {"saved": 5}
+
+
+def test_a_live_day_keeps_its_reports_until_the_daily_run_has_asked_for_them(
+    home: Path, transport: SavedResponses
+) -> None:
+    paths, morning = repo_paths(home), FakeClock(eastern(13, 6, 5))
+    daily.run(paths, DAILY, fetcher(home, transport, morning), morning, timed=EVENING)
+    # Nothing ran on Friday. The next daily run still asks for its reports.
+    assert fetch(home, transport, FakeClock(eastern(14, 9))).left_to_live == [FRIDAY]
+
+
+def test_a_second_backfill_of_the_reports_is_refused_and_a_dry_run_is_not(
+    home: Path, command: SavedResponses
+) -> None:
+    run("schedule")
+    command.requests.clear()
+    with another_backfill(repo_paths(home), "injury"):
+        output = run("backfill", "injuries", *FRIDAY_ONLY, "--gap", "0", code=1)
+        assert "Another program is already running the injury backfill in test, and two at once" in output
+        assert command.requests == []
+        assert "57 to fetch" in run("backfill", "injuries", *FRIDAY_ONLY, "--dry-run")
+        # Another kind of backfill isn't held up.
+    with another_backfill(repo_paths(home), "odds"):
+        assert "57 saved" in run("backfill", "injuries", *FRIDAY_ONLY, "--gap", "0")
+
+
+def test_the_reports_written_down_as_not_there_are_all_on_the_drive(
+    home: Path, transport: SavedResponses, time: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
+    # A drive that takes a hundred bytes at a time, as one that is nearly full may.
+    real = os.write
+    monkeypatch.setattr(os, "write", lambda handle, data: real(handle, bytes(data)[:100]))
+    transport.no_report = {"2026-11-13"}
+    fetch(home, transport, time, rules=DAYTIME)
+    assert len(log_lines(home)) == 57

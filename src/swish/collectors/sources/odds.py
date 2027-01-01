@@ -27,8 +27,9 @@ When the snapshots are taken:
 - 5 minutes and 1 minute before the start time the books give each game. The NBA lists a game on the
   hour or the half hour, and the books usually have it start 10 minutes later and take bets until
   then, so the last snapshot before that is the closing line. The books' start time is read from the
-  day's first saved game-line response that lists the game, so these two are planned once that
-  response is in. A game the books never list has no line to close.
+  day's saved game-line responses, the newest first, so these two are planned once a response lists the
+  game, and planned again when the books move its start. The ones planned before stay in the plan. A
+  game the books never list has no line to close.
 
 The labeled snapshots are the ones the backtests and the scoring use: the morning and afternoon
 cutoffs, the snapshots 15 minutes after them that the morning and afternoon runs are priced against, and
@@ -96,11 +97,12 @@ SNAPSHOT_WITHIN = timedelta(minutes=5)
 BUY_BACK_WITHIN = timedelta(days=7)
 # The books' start time is taken as a game's only when it is this close to the NBA's listed time.
 _SAME_GAME_WITHIN = timedelta(hours=3)
-# A past snapshot taken this close to a game's start says nothing of it: the books are by then setting
+# A snapshot taken this close to a game's start says nothing of the start: the books are by then setting
 # the minute the game really starts.
 _SETTLING = timedelta(minutes=5)
-# A response that fails its check was charged all the same, so it is not asked for a second time: this
-# wait is longer than any odds pull stays open. The response is kept under _rejected for a look.
+# A response that fails its check and was charged all the same is not asked for a second time: this wait
+# is longer than any odds pull stays open. The response is kept under _rejected for a look. One that
+# wasn't charged counts as a call that failed, and the planner leaves this wait out.
 _ASK_AGAIN_SECONDS = (BUY_BACK_WITHIN + timedelta(days=1)).total_seconds()
 
 _BASE = f"https://{HOST}/v4"
@@ -293,20 +295,25 @@ def match(
 def listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -> dict[str, Listed]:
     """What the day's saved game-line responses say of each game, by its NBA game ID.
 
-    The first response that lists a game decides, so a game's start time doesn't move once it is known
-    and the snapshots planned around it stay where they are.
+    The newest response that lists a game decides, because the books move a start during the day, now and
+    then by an hour, and the closing snapshot goes with it. In the last five minutes before the start it
+    stays as it was: by then the books are setting the minute the game really starts, and following that
+    would take the closing snapshot again and again. A game first listed within those minutes has the
+    start it was first listed with.
     """
     found: dict[str, Listed] = {}
     wanted = [game for game in games if game.tip_at is not None]
-    for companion in saved_on(paths, SOURCE, GAME_LINES, season, day):
-        left = [game for game in wanted if game.game_id not in found]
-        if not left:
-            break
-        try:
-            events = json.loads(read_content(paths, companion))
-        except ValueError:
-            continue
-        found.update(match(left, events, companion.fetched_at))
+    saved = saved_on(paths, SOURCE, GAME_LINES, season, day)
+    for in_order, lead in ((saved[::-1], _SETTLING), (saved, timedelta(0))):
+        for companion in in_order:
+            left = [game for game in wanted if game.game_id not in found]
+            if not left:
+                return found
+            try:
+                events = json.loads(read_content(paths, companion))
+            except ValueError:
+                continue
+            found.update(match(left, events, companion.fetched_at, lead))
     return found
 
 
@@ -629,6 +636,7 @@ def _job(pull: PlannedPull, path: str, check: Check, extra: Mapping[str, str] | 
         params=params | dict(extra or {}),
         key_from=KEY_TABLE,
         key_param=_KEY_PARAM,
+        follow_redirects=False,
     )
     return Job(
         pull=replace(

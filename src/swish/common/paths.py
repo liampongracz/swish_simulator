@@ -448,6 +448,10 @@ class Paths:
         newer one."""
         return self.state / "odds_credits.lock"
 
+    def backfill_lock_file(self, name: str) -> Path:
+        """The file a backfill locks while it runs, so that two of the same kind never run at once."""
+        return self.state / f"{name}_backfill.lock"
+
     @property
     def parse_failures_file(self) -> Path:
         """The files fetched lately that a parser couldn't read, as the parsers last counted them."""

@@ -45,9 +45,10 @@ def rows_of(content: bytes) -> list[dict[str, Any]]:
     """The rows of a saved log. Raises ValueError, with the reason, when the content isn't one."""
     try:
         whole = json.loads(content)
-    except json.JSONDecodeError:
+    except ValueError:
         raise ValueError("it is not valid JSON") from None
-    rows = whole.get("NBA_Player_Movement", {}).get("rows") if isinstance(whole, dict) else None
+    log = whole.get("NBA_Player_Movement") if isinstance(whole, dict) else None
+    rows = log.get("rows") if isinstance(log, dict) else None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("it has no list of transactions")
     return rows

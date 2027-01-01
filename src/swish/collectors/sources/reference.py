@@ -104,7 +104,7 @@ def tables(content: bytes) -> dict[str, Rows]:
     """
     try:
         whole = json.loads(content)
-    except json.JSONDecodeError:
+    except ValueError:
         raise ValueError("it is not valid JSON") from None
     try:
         sets = whole["resultSets"] if "resultSets" in whole else whole["resultSet"]

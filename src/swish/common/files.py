@@ -1,5 +1,5 @@
-"""Copying a large file quickly, writing a small one whole, putting a whole new folder in place of an old
-one, how much room the disk has, and files iCloud Drive took off it."""
+"""Copying a large file quickly, writing a small one whole, adding whole lines to one, putting a whole new
+folder in place of an old one, how much room the disk has, and files iCloud Drive took off it."""
 
 import errno
 import fcntl
@@ -96,6 +96,34 @@ def write_whole(file: Path, text: str, *, flushed: bool = False) -> None:
         staged.unlink(missing_ok=True)
     if flushed:
         flush_folder(file.parent, drive_too=True)
+
+
+def add_lines(file: Path, text: str, *, flushed: bool = True) -> None:
+    """Add ``text``, one or more whole lines, to the end of ``file``, which is made if it isn't there.
+
+    Programs that add to the same file at once wait for each other, so they never mix their lines. Half a
+    line left by a program that lost power is ended first, so that what is added stands alone. With
+    ``flushed`` the lines are on the drive before this returns. Raises OSError when they can't all be
+    written, as on a full disk. The caller checks ``file`` with ``Paths.writable`` first.
+    """
+    file.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not file.exists()
+    handle = os.open(file, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        size = os.fstat(handle).st_size
+        if size and os.pread(handle, 1, size - 1) != b"\n":
+            text = "\n" + text
+        # A write to a drive that is nearly full may take only part of what it is given.
+        left = text.encode("utf-8")
+        while left:
+            left = left[os.write(handle, left) :]
+        if flushed:
+            os.fsync(handle)
+    finally:
+        os.close(handle)
+    if flushed and is_new:
+        flush_folder(file.parent)
 
 
 # What the name of a folder ends in while a new one takes its place.

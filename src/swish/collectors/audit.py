@@ -424,6 +424,20 @@ def _audit_game(paths: Paths, game: Game) -> _Look:
     return look
 
 
+def problem_in(paths: Paths, game: Game, file: GameFile) -> str | None:
+    """What is wrong with the newest good copy of one file of one game, or None."""
+    return _audit_game(paths, game).problems.get(file.endpoint)
+
+
+def came_after_all(problem: str | None) -> str:
+    """Why a row that says a file is unavailable no longer holds, once the archive has a copy of it that
+    passed its check. ``problem`` is what the audit finds wrong with the copy."""
+    words = "it is listed as unavailable, and the archive now holds"
+    if problem is None:
+        return f"{words} a good copy"
+    return f"{words} a copy that belongs on the list as {kind_of(problem)}: {problem}"
+
+
 def audit(paths: Paths, first: date, last: date) -> Report:
     """Audit the saved files of the finished games from ``first`` to ``last``.
 
@@ -444,8 +458,7 @@ def audit(paths: Paths, first: date, last: date) -> Report:
             gap = known.of(file.source, file.endpoint, game.game_id)
             problem = look.problems.get(file.endpoint)
             if problem is not None:
-                listed = gap is not None and gap.kind is not Kind.UNAVAILABLE
-                findings.append(Finding(game, file, problem, known=listed))
+                findings.append(Finding(game, file, problem, known=gap is not None))
             held = file in look.examined or saved_copy(paths, games.job_for(game, file).pull) is not None
             collected = collected or held
             if not held and (gap is None or gap.kind is not Kind.UNAVAILABLE):
@@ -454,9 +467,7 @@ def audit(paths: Paths, first: date, last: date) -> Report:
                 continue
             if gap.kind is Kind.UNAVAILABLE:
                 if held:
-                    stale.append(
-                        Stale(gap, "it is listed as unavailable, and the archive now holds a good copy")
-                    )
+                    stale.append(Stale(gap, came_after_all(problem)))
             elif problem is None and file in look.examined:
                 stale.append(
                     Stale(gap, f"it is listed as {gap.kind}, and the audit finds nothing wrong with it")

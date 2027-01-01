@@ -1,5 +1,6 @@
 """Plan files: a day's list of pulls with pull IDs that never change, and the record of each try."""
 
+import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -174,3 +175,42 @@ def test_dev_cannot_write_plans_into_live(home: Path) -> None:
     with pytest.raises(WrongEnvironmentError):
         plans.record_attempt(dev, DAY, Attempt(pull_id=1, at=NOW, result="saved"))
     assert list(live.plans.iterdir()) == []
+
+
+def test_a_try_is_read_though_it_was_added_straight_after_half_a_line(home: Path) -> None:
+    paths = repo_paths(home)
+    at = datetime(2026, 11, 13, 14, tzinfo=UTC)
+    first, second, third = (
+        Attempt(pull_id=number, at=at, result="saved", detail=detail, path="a/b.json")
+        for number, detail in ((1, ""), (2, 'the "x" part of {it} is gone at Josés'), (3, ""))
+    )
+    plans.record_attempt(paths, DAY, first)
+    file = paths.attempts_file(DAY)
+    whole = second.model_dump_json()
+    # The power went inside the é, which is two bytes, and the program after that added its next try
+    # right behind it.
+    torn = whole.encode()[: whole.encode().index("é".encode()) + 1]
+    with file.open("ab") as handle:
+        handle.write(torn + second.model_dump_json().encode() + b"\n" + torn)
+    # A try is now added on a line of its own.
+    plans.record_attempt(paths, DAY, third)
+    assert plans.read_attempts(paths, DAY) == {1: [first], 2: [second], 3: [third]}
+    assert file.read_bytes().count(torn) == 3
+
+
+def test_a_try_is_on_the_drive_before_it_counts_as_written_down(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    sizes: list[int] = []
+    flush = os.fsync
+
+    def note(handle: int) -> None:
+        sizes.append(os.fstat(handle).st_size)
+        flush(handle)
+
+    monkeypatch.setattr(os, "fsync", note)
+    plans.record_attempt(
+        paths, DAY, Attempt(pull_id=1, at=datetime(2026, 11, 13, tzinfo=UTC), result="failed")
+    )
+    assert sizes[0] == paths.attempts_file(DAY).stat().st_size > 0

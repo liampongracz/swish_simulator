@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from swish.common import EASTERN, Lane, Paths, SwishError, write_whole
+from swish.common import EASTERN, Lane, Paths, SwishError, add_lines, write_whole
 
 Trigger = Literal["schedule", "catch_up", "retry", "manual"]
 Status = Literal["running", "success", "partial", "failed", "skipped", "timed_out"]
@@ -171,18 +171,7 @@ def _locked(paths: Paths) -> Iterator[None]:
 def _append(file: Path, line: Started | Finished) -> None:
     """Add one whole line, so two lanes writing at once never mix theirs."""
     text = json.dumps(line.model_dump(mode="json"), ensure_ascii=False) + "\n"
-    handle = os.open(file, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        # Half a line left by a program that lost power is ended first, so this line stands alone.
-        size = os.fstat(handle).st_size
-        if size and os.pread(handle, 1, size - 1) != b"\n":
-            text = "\n" + text
-        # A write to a drive that is nearly full may take only part of what it is given.
-        left = text.encode("utf-8")
-        while left:
-            left = left[os.write(handle, left) :]
-    finally:
-        os.close(handle)
+    add_lines(file, text, flushed=False)
 
 
 def _day_of(file: Path) -> date | None:
