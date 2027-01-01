@@ -201,6 +201,33 @@ def test_the_game_day_signal_without_a_network_is_not_a_problem_of_its_own(
     assert "job_failing/pulse" not in {alert.key for alert in book.open_alerts()}
 
 
+def test_a_signal_that_fails_just_after_the_first_answer_is_still_part_of_the_outage(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A try that began without a network gives up some seconds after a source has answered again. With the
+    same three minutes for both, the alert went to the phone for the one minute between their ends."""
+    runtime = with_keys(runtime_with(home, jobs_of({"pulse": minute("fetch", "pulse")})))
+    game_day(monkeypatch)
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+    commands.takes["pulse"] = 5
+    book = Book()
+    host(runtime, REPORTS, NOON - MINUTE)
+    found = {}
+    for minutes in range(40):
+        # Cron starts the watch a second or two later in some minutes than in others.
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=1 if minutes == 30 else 3)
+        down = minutes < 30
+        for name in (REPORTS, STATS):
+            host(runtime, name, clock.now(), failures=minutes + 1 if down else 0)
+        problems = dict(watched(runtime, book, clock.now()))
+        found[minutes] = problems.get("job_failing/pulse")
+        commands.ends["pulse"] = 1 if minutes <= 30 else 0
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+    assert [found[minutes] for minutes in (30, 31, 32, 33, 34)] == ["morning"] * 4 + [None]
+    assert "now" not in found.values()
+
+
 def test_a_job_that_fails_now_and_then_is_not_called_failing(home: Path) -> None:
     runtime = runtime_with(home, jobs_of({"load": minute("fetch", "load")}))
     clock = FakeClock(NOON)

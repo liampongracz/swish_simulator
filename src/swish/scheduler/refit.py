@@ -66,13 +66,13 @@ def league_rates(paths: Paths, rates: Rates, season: int, *, afresh: bool = Fals
     """The league's rates over one finished season's regular season, the ones stage 2 is run with
     everywhere: in the backtests, from the command line, by the run queue and here.
 
-    Kept rates are read from their file, with no database opened. Rates that have to be counted are
-    counted from the working
-    copy, which holds every game of a season that has ended, so the live database is never held for
-    the seconds a season's count takes. Only where there is no working copy yet, or it is behind
-    this checkout's migrations, are they counted on a visit of their own.
+    Kept rates are read from their file, with no database opened, unless ``rates`` is a stand-in, which
+    is always asked. Rates that have to be counted are counted from the working copy, which holds every
+    game of a season that has ended, so the live database is never held for the seconds a season's count
+    takes. Only where there is no working copy yet, or it is behind this checkout's migrations, are they
+    counted on a visit of their own.
     """
-    if not afresh and (kept := rates_on_file(paths, season)) is not None:
+    if rates is kept_rates and not afresh and (kept := rates_on_file(paths, season)) is not None:
         return kept
     with ExitStack() as opened:
         try:

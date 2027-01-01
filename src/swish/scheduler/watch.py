@@ -48,6 +48,9 @@ from swish.scheduler.run_log import Run
 WATCH_GAP = timedelta(minutes=2)
 # A job due every minute that has left no failure for this long has worked in between.
 _GAP = timedelta(minutes=3)
+# A job that needs the network isn't a problem of its own until the network has been back for this long. It
+# is a minute more than the gap, since a try that began without a network can fail after the first answer.
+_BACK_FOR = _GAP + timedelta(minutes=1)
 # The jobs due every minute that reach outside the laptop, by the names the jobs file gives them.
 _NEED_THE_NETWORK = ("timed_pulls", "pulse")
 # A pricing that failed its checks is told of while it is this recent.
@@ -144,10 +147,10 @@ def job_failing(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
         for run in run_log.read(runtime.paths, earliest.astimezone(EASTERN).date())
         if run.target is None and run.started_at >= earliest
     ]
-    # A job that needs the network counts as failing until it has been back for as long as a job that
-    # worked again takes to show it.
+    # A job that works again leaves no line of it, so it counts as failing for a while after the network
+    # is back.
     no_network = _unreachable(runtime, now, book) or any(
-        now - ended <= _GAP for _, ended in _outages(book, now)
+        now - ended <= _BACK_FOR for _, ended in _outages(book, now)
     )
     found = []
     for name, job in jobs.jobs.items():
