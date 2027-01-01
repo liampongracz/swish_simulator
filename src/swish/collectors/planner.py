@@ -220,7 +220,9 @@ def plan_day(
         if not over:
             season = schedule.season_of(day, schedules)
             # The afternoon pull is made at a set minute, so it is planned only with the timed rules.
-            game_day = any(game.day == day for each in schedules for game in each.games)
+            game_day = any(
+                game.day == day and not game.postponed for each in schedules for game in each.games
+            )
             again = game_day and timed is not None
             pulls.extend(transactions.planned(day, start, end, reference_rules, season, again))
     if gap_rules is not None and not over:

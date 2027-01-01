@@ -1,6 +1,7 @@
 """The odds collector: which snapshots a day gets, what each call costs, and what a good answer is."""
 
 import json
+import shutil
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import pairwise
@@ -479,11 +480,19 @@ def test_credit_counts_are_read_from_a_responses_headers_and_remembered(home: Pa
 
     # Another program's answer, from a moment before, is heard of later. The newer count stays.
     before = {"x-requests-remaining": "20000", "x-requests-used": "0"}
-    assert odds.note_credits(paths, before, at - timedelta(seconds=2)) is not None
-    assert odds.read_credits(paths) == odds.Credits(remaining=19997, used=3, at=at)
+    newest = odds.Credits(remaining=19997, used=3, at=at)
+    assert odds.note_credits(paths, before, at - timedelta(seconds=2)) == newest
+    assert odds.read_credits(paths) == newest
 
     paths.odds_credits_file.write_text("not json")
     assert odds.read_credits(paths) is None
+
+
+def test_credits_can_be_recorded_before_the_folder_for_them_is_there(tmp_path: Path) -> None:
+    paths = scratch_paths(tmp_path / "new")
+    shutil.rmtree(paths.state)
+    headers = {"x-requests-remaining": "19997", "x-requests-used": "3"}
+    assert odds.note_credits(paths, headers, eastern(13, 9)) == odds.read_credits(paths) is not None
 
 
 def test_programs_that_record_credits_at_once_keep_the_newest_count(home: Path) -> None:

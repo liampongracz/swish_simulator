@@ -301,6 +301,24 @@ def test_a_host_that_starts_to_refuse_in_the_middle_of_a_day_poisons_nothing(
     assert len(transport.requests) == 14 and log_lines(home) == [] and len(saved(home)) == 9
 
 
+def test_a_host_that_starts_to_refuse_after_reports_that_really_are_not_there_is_found_out_as_soon(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
+    transport.requests.clear()
+    # The NBA has none of Friday's first four reports. The fifth request is the check, which comes back,
+    # and from the next one on the host turns this computer away.
+    transport.no_report = {f"2026-11-13_09_{minute}AM" for minute in ("00", "15", "30", "45")}
+    refuse(transport, range(6, 1000))
+
+    report = fetch(home, transport, time, rules=DAYTIME)
+
+    assert (report.ended, report.ended_at) == (Ended.REFUSED, FRIDAY)
+    assert results(report) == {Where.NOT_THERE: 8}
+    # Four more and a check, and not the other 53 reports of the day.
+    assert len(transport.requests) == 10 and log_lines(home) == []
+
+
 def test_a_host_that_refuses_for_a_moment_is_asked_again_at_the_end_of_the_day(
     home: Path, transport: SavedResponses, time: FakeClock
 ) -> None:

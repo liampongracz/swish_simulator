@@ -211,21 +211,26 @@ def read_credits(paths: Paths) -> Credits | None:
 
 
 def note_credits(paths: Paths, headers: Mapping[str, str], at: datetime) -> Credits | None:
-    """Record the credit counts of a response, if it carries them, and return them.
+    """Record the credit counts of a response, and return the newest counts on record. None when the
+    response carries none.
 
     The timed run, the daily run and the backfill can all be calling The Odds API at once. Each records
-    its counts under a lock, and counts older than the ones on record are left out.
+    its counts under a lock, and counts older than the ones on record are left out. The newer ones are
+    returned then, so that a program with a limit to keep holds it against what really remains.
     """
     counts = credits_in(headers, at)
     if counts is None:
         return None
     file = paths.writable(paths.odds_credits_file)
-    with paths.odds_credits_lock_file.open("a") as handle:
+    lock = paths.writable(paths.odds_credits_lock_file)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         held = read_credits(paths)
-        if held is None or counts.at >= held.at:
-            said = {"remaining": counts.remaining, "used": counts.used, "at": counts.at.isoformat()}
-            write_whole(file, json.dumps(said) + "\n")
+        if held is not None and held.at > counts.at:
+            return held
+        said = {"remaining": counts.remaining, "used": counts.used, "at": counts.at.isoformat()}
+        write_whole(file, json.dumps(said) + "\n")
     return counts
 
 

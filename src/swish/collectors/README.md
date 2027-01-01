@@ -359,8 +359,8 @@ what the model of who plays is fitted on, and what a backtest reads as of its cu
   `state/injury_backfill.jsonl` and not asked for again. `--recheck-not-there` asks for those again too,
   for the days it is run for.
 - **Refused is not the same as not there.** The host answers 403 for a report it doesn't have, which is
-  also how it would turn a computer away, for hours or for a few minutes. So after four in a row that
-  aren't there, and at the end of any day that had one, a saved report of another day is asked for once
+  also how it would turn a computer away, for hours or for a few minutes. So after every four in a
+  row that aren't there, and at the end of any day that had one, a saved report of another day is asked for once
   more, and a second one if the host says it doesn't have the first. If it has neither, the run ends and
   nothing of that day is written down. On a day that had some reports, the others are each asked for a
   second time before that. With no saved report to check by, they are asked for again by the next run.

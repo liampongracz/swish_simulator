@@ -369,6 +369,9 @@ def _fetch_day(
                 fetcher.run([job for job, _ in left.values()], ended)
             except _CheckHostError:
                 served()
+                # The next check comes after as many again, so a host that begins to refuse later in a
+                # day that lacks some reports is found out as soon.
+                in_a_row = 0
 
     ask_for([ask.pull for ask in work.to_fetch])
     if absent and fetched.results[Where.SAVED]:

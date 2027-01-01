@@ -113,7 +113,9 @@ _REPORTS_NOT_THERE = 0.1
 def _reports_not_there(paths: Paths, day: date, by_status: Counter[str]) -> str | None:
     """What to say when the NBA's host said it has none, or few, of a game day's injury reports."""
     planned, absent = by_status.total(), by_status[planner.Status.UNAVAILABLE.value]
-    is_game_day = any(game.day == day for each in schedule.load_all(paths) for game in each.games)
+    is_game_day = any(
+        game.day == day and not game.postponed for each in schedule.load_all(paths) for game in each.games
+    )
     if not is_game_day or absent <= planned * _REPORTS_NOT_THERE:
         return None
     return (
