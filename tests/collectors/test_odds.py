@@ -16,8 +16,10 @@ from swish.collectors.sources.schedule import Game
 from swish.common import Environment, Paths
 from tests.collectors.helpers import (
     ODDS,
+    at_once,
     changed,
     eastern,
+    note_many_credits,
     odds_event_id,
     saved,
     schedule_file,
@@ -77,11 +79,10 @@ def test_a_book_that_is_not_active_is_not_asked_for_and_a_bad_key_is_refused(hom
     assert books.books == ("draftkings",)
     # A market with no group is not collected.
     assert books.groups == {"game_lines": ("h2h",), "props_standard": ("player_points",)}
-    with pytest.raises(CollectorError, match='the prop group "props_first"'):
-        odds.check_groups(
-            ODDS.model_copy(update={"props": ODDS.props.model_copy(update={"closing": ["props_first"]})}),
-            books,
-        )
+    for snapshot in ("morning", "afternoon", "pre_tip", "closing"):
+        asked = ODDS.props.model_copy(update={snapshot: ["props_first"]})
+        with pytest.raises(CollectorError, match='the prop group "props_first"'):
+            odds.check_groups(ODDS.model_copy(update={"props": asked}), books)
 
     (paths.seeds_dir / "market.books.csv").write_text("book_key,is_active\ndraft kings&x=1,true\n")
     with pytest.raises(CollectorError, match="is not a key The Odds API could have"):
@@ -475,5 +476,17 @@ def test_credit_counts_are_read_from_a_responses_headers_and_remembered(home: Pa
 
     assert odds.note_credits(paths, headers, at) == odds.Credits(remaining=19997, used=3, at=at)
     assert odds.read_credits(paths) == odds.Credits(remaining=19997, used=3, at=at)
+
+    # Another program's answer, from a moment before, is heard of later. The newer count stays.
+    before = {"x-requests-remaining": "20000", "x-requests-used": "0"}
+    assert odds.note_credits(paths, before, at - timedelta(seconds=2)) is not None
+    assert odds.read_credits(paths) == odds.Credits(remaining=19997, used=3, at=at)
+
     paths.odds_credits_file.write_text("not json")
     assert odds.read_credits(paths) is None
+
+
+def test_programs_that_record_credits_at_once_keep_the_newest_count(home: Path) -> None:
+    at_once(note_many_credits, home, 3)
+    found = odds.read_credits(repo_paths(home))
+    assert found is not None and (found.used, found.remaining) == (59, 19_941)

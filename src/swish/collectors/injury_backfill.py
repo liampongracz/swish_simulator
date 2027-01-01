@@ -13,9 +13,14 @@ collectors do, the ones between the two times of day in the settings, for every 
 - **A report the NBA doesn't have**, as on the days of the All-Star break, is written to a small log
   beside the host state files and not asked for again.
 - **Refused is not the same as not there.** The host answers 403 for a report it doesn't have, which
-  is also how such a host turns a computer away. So when a whole day comes back as not there, a report
-  that was saved earlier is asked for once more. If the host says it doesn't have that one either, it
-  is refusing this computer: the run ends, and nothing of that day is written to the log.
+  is also how such a host turns a computer away, for a day or for a few minutes. So a report isn't
+  believed to be missing on one 403. After four in a row, and again at the end of any day that had one,
+  a report of another day that was saved before is asked for once more, one that wasn't just fetched. If
+  the host says it doesn't have that either, it is refusing this computer: the run ends, and nothing
+  of that day is written to the log. On a day that had some reports, the ones that weren't there are
+  each asked for a second time too, which finds the ones refused in between.
+- **Looking again.** With ``recheck``, the reports the log says aren't there are asked for like the
+  rest. It is for a log written while the host was refusing, and for reports the NBA has put up since.
 - **Failures.** A request that gets no usable answer is left for the next run, and the next request
   waits a few seconds. The run ends after five of them in a row, and after three answers in a row that
   aren't reports.
@@ -25,24 +30,30 @@ Nothing here prints. ``swish collect backfill injuries`` does that.
 
 import json
 import os
-from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from swish.archive import saved_on
+from swish.archive import saved_on, seasons
 from swish.collectors import planner, plans
 from swish.collectors.fetcher import Fetcher, Outcome, Result
 from swish.collectors.plans import PlannedPull
-from swish.collectors.sources import injuries, nba
+from swish.collectors.sources import injuries, nba, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import Clock, DailySettings, Paths, TimedSettings
+from swish.common import EASTERN, Clock, DailySettings, Paths, TimedSettings
 
 # The run ends after this many requests in a row that got no usable answer,
 _MOST_FAILED = 5
 # and after this many answers in a row that aren't reports.
 _MOST_TURNED_DOWN = 3
+# After this many reports in a row that aren't there, the host is checked before the next one.
+_MOST_ABSENT = 4
+# The host is checked with a report of one of this many days, each in its turn. It says no to this many of
+# them in a row before it is taken to be refusing, in case the NBA has removed a report.
+_DAYS_TO_CHECK_BY = 20
+_CHECKS = 2
 # After a request that got no usable answer, the next one waits this long.
 _AFTER_A_FAILURE_SECONDS = 5.0
 # What a report weighs on disk, for an estimate. The live ones are 95 to 103 kilobytes.
@@ -97,8 +108,8 @@ class DayFetched:
     work: DayWork
     # How the day's requests ended: saved, not there, turned down or failed.
     results: Counter[str] = field(default_factory=Counter)
-    # The day came back as not there and no saved report was at hand to check the host with, so
-    # nothing was written to the log and a later run asks again.
+    # Some of the day came back as not there and no saved report was at hand to check the host with,
+    # so nothing was written to the log and a later run asks again.
     unchecked: bool = False
 
 
@@ -114,6 +125,10 @@ class Report:
     ended: Ended | None = None
     ended_at: date | None = None
     problem: str | None = None
+
+
+class _CheckHostError(Exception):
+    """Raised from inside a day's requests to check the host before the next one."""
 
 
 class _StopError(Exception):
@@ -150,9 +165,11 @@ def _read_log(paths: Paths) -> set[_Key]:
 
 def _note_not_there(paths: Paths, pulls: Iterable[PlannedPull], at: datetime) -> None:
     """Write down that the NBA has no such reports, so no later run asks again."""
+    held = _read_log(paths)
     lines = [
         json.dumps({"day": key[0].isoformat(), "report": key[1], "at": at.isoformat()}) + "\n"
         for key in map(_key_of, pulls)
+        if key not in held
     ]
     if not lines:
         return
@@ -210,9 +227,11 @@ def survey(
     now: datetime,
     first: date | None = None,
     last: date | None = None,
+    recheck: bool = False,
 ) -> tuple[list[DayWork], list[date]]:
-    """Every day's reports for the seasons, oldest first. Also the days left to the live collectors."""
-    not_there = _read_log(paths)
+    """Every day's reports for the seasons, oldest first. Also the days left to the live collectors. With
+    ``recheck``, a report the log says isn't there is one to fetch."""
+    not_there = set() if recheck else _read_log(paths)
     found: list[DayWork] = []
     skipped: list[date] = []
     for each in schedules:
@@ -225,98 +244,144 @@ def survey(
 
 
 class _Known:
-    """A report the archive holds, to check the host by: the last one the run saved, or else the newest
-    one of the seasons, which is looked for the first time it is needed."""
+    """Reports the archive holds, to check the host by. Each is of another day than the one being fetched,
+    and they take turns: the answer for a report that was only just asked for can come from a cache that
+    still serves it while the host turns everything else away."""
 
-    def __init__(self, paths: Paths, rules: TimedSettings, schedules: Sequence[Schedule]) -> None:
-        self._paths, self._rules, self._schedules = paths, rules, schedules
-        self._pull: PlannedPull | None = None
+    def __init__(self, paths: Paths, rules: TimedSettings, today: date) -> None:
+        self._paths, self._rules = paths, rules
+        self._newest = today - timedelta(days=2)
+        self._ready: deque[PlannedPull] = deque()
         self._looked = False
 
     def note(self, pull: PlannedPull) -> None:
-        self._pull = pull
+        """Add a report the run saved, if there are few to check by and its day has none yet."""
+        if len(self._ready) < _DAYS_TO_CHECK_BY and all(
+            pull.game_date != each.game_date for each in self._ready
+        ):
+            self._ready.append(pull)
 
-    def get(self) -> PlannedPull | None:
-        if self._pull is None and not self._looked:
+    def of_another_day(self, day: date) -> PlannedPull | None:
+        """The next report to check by that isn't of ``day``, or None if there is none."""
+        if not self._looked:
             self._looked = True
-            self._pull = self._newest()
-        return self._pull
-
-    def _newest(self) -> PlannedPull | None:
-        for each in reversed(self._schedules):
-            for day in reversed(season_days(each)):
-                if not saved_on(self._paths, nba.INJURY_SOURCE, injuries.ENDPOINT, each.season, day):
-                    continue
-                work = plan_day(self._paths, each.season, day, self._rules, set())
-                held = [ask.pull for ask in work.asks if ask.where is Where.SAVED]
-                if held:
-                    return held[-1]
+            # What the archive held before the run comes before what the run has just saved.
+            noted, self._ready = self._ready, deque(self._saved())
+            for pull in noted:
+                self.note(pull)
+        for _ in range(len(self._ready)):
+            self._ready.rotate(-1)
+            if self._ready[-1].game_date != day:
+                return self._ready[-1]
         return None
 
+    def _saved(self) -> Iterator[PlannedPull]:
+        """One saved report of each of the newest days that have any, in whichever season. Today's and
+        yesterday's are left out: the live collectors have only just fetched them."""
+        found = 0
+        for season in reversed(seasons(self._paths, nba.INJURY_SOURCE, injuries.ENDPOINT)):
+            loaded = schedule.load(self._paths, season)
+            for day in reversed(season_days(loaded, last=self._newest)) if loaded is not None else ():
+                if not saved_on(self._paths, nba.INJURY_SOURCE, injuries.ENDPOINT, season, day):
+                    continue
+                work = plan_day(self._paths, season, day, self._rules, set())
+                held = [ask.pull for ask in work.asks if ask.where is Where.SAVED]
+                if held:
+                    yield held[-1]
+                    found += 1
+                if found >= _DAYS_TO_CHECK_BY:
+                    return
 
-def _still_served(fetcher: Fetcher, known: PlannedPull) -> bool:
-    """Whether the host still serves a report that is already saved. Nothing is written: the answer is
-    the same as the saved copy."""
-    job = replace(injuries.job_for_pull(known), only_if_changed=True)
-    (outcome,) = fetcher.run([job])
-    return outcome.done
+
+def _still_served(fetcher: Fetcher, known: _Known, day: date) -> bool | None:
+    """Whether the host still serves reports that are already saved, or None when none is at hand.
+    Nothing is written: the answer is the same as the saved copy."""
+    asked: set[_Key] = set()
+    for _ in range(_CHECKS):
+        pull = known.of_another_day(day)
+        if pull is None or _key_of(pull) in asked:
+            break
+        asked.add(_key_of(pull))
+        (outcome,) = fetcher.run([replace(injuries.job_for_pull(pull), only_if_changed=True)])
+        if outcome.done:
+            return True
+    return False if asked else None
 
 
 def _fetch_day(
     paths: Paths, fetcher: Fetcher, clock: Clock, work: DayWork, runs: Counter[str], known: _Known
 ) -> DayFetched:
     """Fetch one day's reports. Raises _StopError to end the run. ``runs`` counts the failures and the
-    turned-down answers in a row, and ``known`` finds a report the archive has, if there is one."""
+    turned-down answers in a row, and ``known`` finds reports the archive has, if there are any."""
     fetched = DayFetched(work)
-    # One job for each ask, found again by the job the fetcher hands back.
-    owner: dict[int, Ask] = {}
-    todo = []
-    for ask in work.to_fetch:
-        job = injuries.job_for_pull(ask.pull)
-        owner[id(job)] = ask
-        todo.append(job)
     absent: list[PlannedPull] = []
 
-    def ended(outcome: Outcome) -> None:
-        ask = owner[id(outcome.job)]
-        if outcome.done:
-            fetched.results[Where.SAVED] += 1
-            runs.clear()
-            known.note(ask.pull)
-        elif outcome.absent:
-            fetched.results[Where.NOT_THERE] += 1
-            absent.append(ask.pull)
-            runs["failed"] = 0
-        elif outcome.result is Result.REJECTED:
-            fetched.results["turned down"] += 1
-            runs["turned down"] += 1
-            if runs["turned down"] >= _MOST_TURNED_DOWN:
-                raise _StopError(Ended.TURNED_DOWN, outcome.detail)
-        else:
-            fetched.results["failed"] += 1
-            runs["failed"] += 1
-            if runs["failed"] >= _MOST_FAILED:
-                raise _StopError(Ended.FAILED, outcome.detail)
-            clock.sleep(_AFTER_A_FAILURE_SECONDS)
+    def stop(why: Ended, problem: str) -> _StopError:
+        stopping = _StopError(why, problem)
+        stopping.fetched = fetched
+        return stopping
 
-    try:
-        fetcher.run(todo, ended)
-    except _StopError as stop:
-        stop.fetched = fetched
-        raise
-    if absent and not fetched.results[Where.SAVED]:
-        # Nothing of the day came back. The NBA may have issued none, or the host may be refusing.
-        held = known.get()
-        if held is None:
-            fetched.unchecked = True
-            return fetched
-        if not _still_served(fetcher, held):
-            raise _StopError(
+    def served() -> bool:
+        """Check the host. Ends the run when it is refusing. False when there is nothing to check by."""
+        answer = _still_served(fetcher, known, work.day)
+        if answer is False:
+            raise stop(
                 Ended.REFUSED,
                 f"{nba.INJURY_HOST} now says it doesn't have a report it served before, so it is "
                 "probably turning this computer away",
             )
-    _note_not_there(paths, absent, clock.now())
+        return answer is True
+
+    def ask_for(pulls: Sequence[PlannedPull]) -> None:
+        """Ask for some of the day's reports, and check the host after several in a row aren't there."""
+        # One job for each report, found again by the job the fetcher hands back.
+        left = {id(job): (job, pull) for pull in pulls for job in (injuries.job_for_pull(pull),)}
+        in_a_row = 0
+
+        def ended(outcome: Outcome) -> None:
+            nonlocal in_a_row
+            _, pull = left.pop(id(outcome.job))
+            in_a_row = in_a_row + 1 if outcome.absent else 0
+            if outcome.done:
+                fetched.results[Where.SAVED] += 1
+                runs.clear()
+                known.note(pull)
+            elif outcome.absent:
+                fetched.results[Where.NOT_THERE] += 1
+                absent.append(pull)
+                runs["failed"] = 0
+                if in_a_row == _MOST_ABSENT and left:
+                    raise _CheckHostError
+            elif outcome.result is Result.REJECTED:
+                fetched.results["turned down"] += 1
+                runs["turned down"] += 1
+                if runs["turned down"] >= _MOST_TURNED_DOWN:
+                    raise stop(Ended.TURNED_DOWN, outcome.detail)
+            else:
+                fetched.results["failed"] += 1
+                runs["failed"] += 1
+                if runs["failed"] >= _MOST_FAILED:
+                    raise stop(Ended.FAILED, outcome.detail)
+                clock.sleep(_AFTER_A_FAILURE_SECONDS)
+
+        while left:
+            try:
+                fetcher.run([job for job, _ in left.values()], ended)
+            except _CheckHostError:
+                served()
+
+    ask_for([ask.pull for ask in work.to_fetch])
+    if absent and fetched.results[Where.SAVED]:
+        # The host refused for a while, or the NBA issued all but these. The second answer tells.
+        again = list(absent)
+        absent.clear()
+        fetched.results[Where.NOT_THERE] = 0
+        ask_for(again)
+    if absent:
+        if not served():
+            fetched.unchecked = True
+            return fetched
+        _note_not_there(paths, absent, clock.now())
     return fetched
 
 
@@ -331,16 +396,18 @@ def run(
     first: date | None = None,
     last: date | None = None,
     dry_run: bool = False,
+    recheck: bool = False,
     on_survey: Callable[[Report], None] | None = None,
     on_day: Callable[[DayFetched], None] | None = None,
 ) -> Report:
     """Fetch the past reports the archive doesn't hold, and return what happened.
 
     ``schedules`` are the seasons to fetch, in order. With ``dry_run`` nothing is fetched or written.
+    With ``recheck``, the reports the log says aren't there are asked for again.
     ``on_survey`` hears what there is to do before anything is fetched, and ``on_day`` each day as it
     ends.
     """
-    found, skipped = survey(paths, schedules, rules, daily, clock.now(), first, last)
+    found, skipped = survey(paths, schedules, rules, daily, clock.now(), first, last, recheck)
     report = Report(survey=found, left_to_live=skipped)
     if on_survey is not None:
         on_survey(report)
@@ -348,7 +415,7 @@ def run(
         return report
 
     runs: Counter[str] = Counter()
-    known = _Known(paths, rules, schedules)
+    known = _Known(paths, rules, clock.now().astimezone(EASTERN).date())
     for work in found:
         if not work.to_fetch:
             continue

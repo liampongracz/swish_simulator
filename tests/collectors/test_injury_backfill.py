@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from swish.archive import Archive, Companion, saved_on
 from swish.cli import app
 from swish.collectors import cli, injury_backfill
-from swish.collectors.fetcher import Answer, Fetcher, NoAnswerError
+from swish.collectors.fetcher import Answer, Fetcher, NoAnswerError, Request
 from swish.collectors.injury_backfill import Ended, Report, Where
 from swish.collectors.sources import injuries, nba, schedule
 from swish.common import SwishError, TimedSettings
@@ -53,6 +53,7 @@ def fetch(
     last: date = FRIDAY,
     rules: TimedSettings = EVENING,
     dry_run: bool = False,
+    recheck: bool = False,
 ) -> Report:
     """Run the backfill for some dates of the saved season. The requests it makes are the transport's
     only ones afterwards."""
@@ -64,7 +65,7 @@ def fetch(
     loaded = schedule.load(paths, "2026-27")
     assert loaded is not None
     return injury_backfill.run(
-        paths, rules, DAILY, fetch, time, [loaded], first=first, last=last, dry_run=dry_run
+        paths, rules, DAILY, fetch, time, [loaded], first=first, last=last, dry_run=dry_run, recheck=recheck
     )
 
 
@@ -205,13 +206,14 @@ def test_a_report_a_live_run_saved_counts_as_held(
 def test_a_report_the_nba_does_not_have_is_written_down_and_not_asked_for_again(
     home: Path, transport: SavedResponses, time: FakeClock
 ) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
     transport.no_report = {"05_15PM"}
 
     report = fetch(home, transport, time)
 
     assert report.ended is None and results(report) == {Where.SAVED: 4, Where.NOT_THERE: 1}
-    # The rest of the day came back, so the host isn't refusing and nothing more is asked.
-    assert len(transport.requests) == 5
+    # It is asked for once more at the end of the day, and then the host is checked with Thursday's last.
+    assert names(transport)[5:] == ["2026-11-13_05_15PM", "2026-11-12_06_00PM"]
     assert [(line["day"], line["report"]) for line in log_lines(home)] == [("2026-11-13", "05_15PM")]
 
     again = fetch(home, transport, time)
@@ -231,8 +233,11 @@ def test_a_whole_day_that_is_not_there_is_believed_once_a_saved_report_still_com
         (FRIDAY, {Where.NOT_THERE: 5}),
         (SATURDAY, {Where.SAVED: 5}),
     ]
-    # Friday's five, then Thursday's last report once more to see that the host still serves it.
-    assert names(transport)[:6] == [f"2026-11-13_{name}" for name in EVENING_NAMES] + ["2026-11-12_06_00PM"]
+    # After four of Friday's, Thursday's last report is asked for once more to see that the host still
+    # serves it. And once again at the end of the day.
+    friday = [f"2026-11-13_{name}" for name in EVENING_NAMES]
+    thursday = "2026-11-12_06_00PM"
+    assert names(transport)[:7] == [*friday[:4], thursday, friday[4], thursday]
     assert len(saved(home, THURSDAY)) == 5
     assert [line["day"] for line in log_lines(home)] == ["2026-11-13"] * 5
     again = fetch(home, transport, time, first=THURSDAY, last=SATURDAY)
@@ -249,14 +254,103 @@ def test_a_host_that_refuses_ends_the_run_and_nothing_is_written_down_as_not_the
 
     assert (report.ended, report.ended_at) == (Ended.REFUSED, FRIDAY)
     assert report.problem is not None and "turning this computer away" in report.problem
-    # Friday's five and the check. Saturday is never asked for.
-    assert len(transport.requests) == 6
+    # Four of Friday's and the check. Saturday is never asked for.
+    assert len(transport.requests) == 5
     assert log_lines(home) == []
 
     transport.reports_refused = False
     after = fetch(home, transport, time, first=THURSDAY, last=SATURDAY)
     assert after.ended is None and results(after) == {Where.SAVED: 5}
     assert len(saved(home, FRIDAY)) == 5 and len(saved(home, SATURDAY)) == 5
+
+
+def refuse(transport: SavedResponses, *turns: range) -> None:
+    """Have the host answer 403 to these of the requests to come, counted from 1, whatever is asked."""
+    real, before = transport.get, len(transport.requests)
+
+    def get(request: Request, timeout: float) -> Answer:
+        answer = real(request, timeout)
+        turn = len(transport.requests) - before
+        return Answer(403, b"Access Denied") if any(turn in each for each in turns) else answer
+
+    transport.get = get  # type: ignore[method-assign]
+
+
+def test_a_host_that_starts_to_refuse_in_the_middle_of_a_day_poisons_nothing(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
+    transport.requests.clear()
+    # Nine reports of Friday come back, 9:00 to 11:00 AM, and then the host turns this computer away.
+    refuse(transport, range(10, 1000))
+
+    report = fetch(home, transport, time, rules=DAYTIME)
+
+    assert (report.ended, report.ended_at) == (Ended.REFUSED, FRIDAY)
+    assert results(report) == {Where.SAVED: 9, Where.NOT_THERE: 4}
+    # It ends after the fourth 403 in a row and the check, not at the end of the day.
+    assert len(transport.requests) == 14 and log_lines(home) == [] and len(saved(home)) == 9
+
+
+def test_a_host_that_refuses_for_a_moment_is_asked_again_at_the_end_of_the_day(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
+    transport.requests.clear()
+    refuse(transport, range(3, 6))
+
+    report = fetch(home, transport, time, rules=DAYTIME)
+
+    assert report.ended is None and results(report) == {Where.SAVED: 57}
+    assert names(transport)[57:] == [f"2026-11-13_{name}" for name in ("09_30AM", "09_45AM", "10_00AM")]
+    assert len(saved(home)) == 57 and log_lines(home) == []
+
+
+def test_the_host_is_checked_with_reports_of_other_days_in_turn(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    monday, tuesday = date(2026, 11, 9), date(2026, 11, 10)
+    fetch(home, transport, time, first=monday, last=tuesday)
+    # The NBA has none of the next three days' reports, and no longer has Tuesday's.
+    transport.no_report = {"2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"}
+
+    report = fetch(home, transport, time, first=monday, last=FRIDAY)
+
+    assert report.ended is None and len(log_lines(home)) == 15
+    checks = [name for name in names(transport) if name.startswith(("2026-11-09", "2026-11-10"))]
+    # A report that is gone is not taken for a refusal while the host still has another one.
+    assert checks == ["2026-11-10_06_00PM", "2026-11-09_06_00PM"] * 6
+
+
+def test_a_report_the_live_collectors_have_only_just_fetched_is_not_checked_by(
+    home: Path, transport: SavedResponses
+) -> None:
+    thursday = FakeClock(eastern(13, 12))
+    fetch(home, transport, thursday, first=THURSDAY, last=THURSDAY)
+    transport.no_report = {"2026-11-11"}
+    report = fetch(home, transport, thursday, first=date(2026, 11, 11), last=date(2026, 11, 11))
+    assert report.fetched[0].unchecked and log_lines(home) == [] and len(transport.requests) == 5
+
+
+def test_the_reports_written_down_as_not_there_can_be_asked_for_again(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    fetch(home, transport, time, first=THURSDAY, last=THURSDAY)
+    transport.no_report = {"2026-11-13"}
+    fetch(home, transport, time)
+    assert len(log_lines(home)) == 5
+    # Three of them were there all along.
+    transport.no_report = {"2026-11-13_05_00PM", "2026-11-13_06_00PM"}
+
+    assert where(fetch(home, transport, time, dry_run=True)) == {Where.NOT_THERE: 5}
+    assert where(fetch(home, transport, time, dry_run=True, recheck=True)) == {Where.TO_FETCH: 5}
+    report = fetch(home, transport, time, recheck=True)
+
+    assert results(report) == {Where.SAVED: 3, Where.NOT_THERE: 2} and len(saved(home)) == 3
+    # The two are in the log already, and the three count as saved from now on.
+    assert len(log_lines(home)) == 5
+    after = fetch(home, transport, time)
+    assert transport.requests == [] and where(after) == {Where.SAVED: 3, Where.NOT_THERE: 2}
 
 
 def test_with_no_saved_report_to_check_by_a_day_that_is_not_there_is_asked_for_again_next_time(
@@ -428,5 +522,22 @@ def test_the_command_ends_with_an_error_when_the_host_refuses(home: Path, comman
         "Stopped at 2026-11-13: ak-static.cms.nba.com now says it doesn't have a report it served" in output
     )
     assert "Nothing of that day was written down as not there." in output
-    assert len(command.requests) == 58 and saved(home) == []
+    assert len(command.requests) == 5 and saved(home) == []
     assert not repo_paths(home).injury_backfill_log.exists()
+
+
+def test_the_command_asks_again_for_what_was_written_down_as_not_there(
+    home: Path, command: SavedResponses
+) -> None:
+    run("schedule")
+    run("backfill", "injuries", "--from", "2026-11-12", "--to", "2026-11-12", "--gap", "0")
+    command.no_report = {"2026-11-13_09_"}
+    # The four of nine in the morning and the four of nine in the evening.
+    assert "8 not there" in run("backfill", "injuries", *FRIDAY_ONLY, "--gap", "0")
+    command.no_report = set()
+
+    assert run("backfill", "injuries", *FRIDAY_ONLY).endswith("Nothing to fetch.\n")
+    dry = run("backfill", "injuries", *FRIDAY_ONLY, "--recheck-not-there", "--dry-run")
+    assert "57 reports: 8 to fetch, 49 saved\n" in dry
+    assert run("backfill", "injuries", *FRIDAY_ONLY, "--recheck-not-there").endswith("8 reports: 8 saved.\n")
+    assert len(saved(home)) == 57

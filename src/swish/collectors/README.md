@@ -93,7 +93,9 @@ Each day has two plain files in `data/<environment>/plans`, so a pull never wait
   game still being played. **A day is complete** once its plan is settled and every pull is finished
   with. The plan file is stamped `complete`.
 - **Pull IDs** come from a counter beside the plans. Each saved file carries the ID of the pull that
-  asked for it, in its companion file and in `ops.source_files`.
+  asked for it, in its companion file and in `ops.source_files`. The counter is on the drive before
+  the plan that uses its IDs, so a power cut can't make a later plan hand them out again. If the counter
+  file is lost, it carries on from the highest ID in any plan or attempts file.
 
 ### Where a pull stands
 
@@ -125,7 +127,8 @@ The status is worked out from the files each time, never stored and trusted:
 
 `ops.pulls` in the database has one row for each planned pull, with its status, tries and last error.
 `swish collect daily` loads it when it finishes, and `swish collect load-logs` does it at any time. It
-can be rebuilt from the plan files, so a missing or old database never loses a pull.
+can be rebuilt from the plan files, so a missing or old database never loses a pull. If two pulls ever
+carry the same pull ID, the load keeps the first, loads everything else and then fails, naming both.
 
 ## The timed run
 
@@ -265,8 +268,10 @@ unless `--spend` is given, which is for a day or two while testing.
   at the new times are bought the next time its step runs.
 - **Which days.** Without options, the seasons listed under `[odds.backfill]`. `--season` names
   others, and `--from` and `--to` narrow it to dates, in whichever saved seasons they fall. A day the
-  live collectors had, which is one whose own plan holds odds pulls, is left alone, and so is a day
-  that isn't over.
+  live collectors had gets only what it is missing: a pull they saved counts like a past snapshot of
+  the same time. That buys the snapshots from before the day's first live one, and the steps the live
+  collectors don't have. A day that isn't over is left alone, and so is the day before until the daily
+  run has had its day of buying back what was missed.
 - **The schedule comes first.** A season's game days and tip times come from its saved schedule, so
   the command names any season whose schedule isn't saved in this copy and stops.
 - **The books' start times and the games' IDs** come from the day's own game-line snapshots. The last
@@ -275,7 +280,9 @@ unless `--spend` is given, which is for a day or two while testing.
   is a minute before the start they settled on. So a day's game lines are bought in two rounds, the
   grid and then the closing snapshots,
   and its props only once its game lines are in. A props step run too early says so and buys nothing
-  for that day. A game the books never listed has no closing line and no props.
+  for that day, and the dry run says for which days and how many of the credits that is. A day the live
+  collectors had may never have all of its game lines. There it is enough that one is in from the last
+  half hour before each tip. A game the books never listed has no closing line and no props.
 - **Nothing is bought twice.** A call is done when the archive holds its answer, so the command can
   be stopped with Ctrl-C at any moment and run again. It keeps no plan files and writes nothing to the
   pull log: the archive's list of files, with each file's snapshot time, cost and `backfill` reason,
@@ -291,7 +298,9 @@ unless `--spend` is given, which is for a day or two while testing.
   really charged. When a season shows nothing to buy, its files match its schedule.
 - **Credits.** Every answer says how many credits remain. The command stops before a step the
   remainder doesn't cover, and before a day that would leave fewer than `keep_credits`, which is kept
-  for the live snapshots of the rest of the month.
+  for the live snapshots of the rest of the month. Each step is priced again when its turn comes. The
+  day's second round is held against the credits too, and so is every call, since the live collectors
+  spend from the same credits meanwhile.
 - **Pace.** `gap_seconds` is the wait between two calls, 0.1 seconds, and `--gap` changes it for one
   run. The backfill shares the host's lock with the live snapshots, so a live call waits for one
   backfill call at most. A call that gets no usable answer, such as one refused for coming too fast,
@@ -330,12 +339,14 @@ what the model of who plays is fitted on, and what a backtest reads as of its cu
   report's own time as its `slot_at` and the reason `backfill`, so nothing reads its fetch time as the
   time it was known.
 - **A report the NBA doesn't have**, as on the days of the All-Star break, is written to
-  `state/injury_backfill.jsonl` and not asked for again.
+  `state/injury_backfill.jsonl` and not asked for again. `--recheck-not-there` asks for those again too,
+  for the days it is run for.
 - **Refused is not the same as not there.** The host answers 403 for a report it doesn't have, which is
-  also how it would turn a computer away. So when a whole day comes back as not there, the newest saved
-  report is asked for once more. If the host says it doesn't have that one either, the run ends and
-  nothing of that day is written down. With no saved report to check by, the day is asked for again by
-  the next run.
+  also how it would turn a computer away, for hours or for a few minutes. So after four in a row that
+  aren't there, and at the end of any day that had one, a saved report of another day is asked for once
+  more, and a second one if the host says it doesn't have the first. If it has neither, the run ends and
+  nothing of that day is written down. On a day that had some reports, the others are each asked for a
+  second time before that. With no saved report to check by, they are asked for again by the next run.
 - **Pace.** One request a second, the host's own rule in `config/collectors.toml`, and `--gap` changes it
   for one run. A request that gets no usable answer is left for the next run and the next request waits
   5 seconds. The run ends after five of them in a row, and after three answers in a row that aren't
@@ -486,7 +497,7 @@ request every 1 to 2 seconds.
 | PlayByPlayV3 | It is valid JSON for the right game, its last period is the fourth or a later one, that period has its end entry, and the final score isn't a tie. PlayByPlayV3 has no action for the end of a game, and it sometimes lists a replay review or a last-second miss after the entry that ends the last period. The final score is the highest score in the file, because the end entry now and then carries an old one. |
 | Box scores and GameRotation | They are for the right game, and both teams are there with players listed. |
 | Live box score | It is valid JSON for the right game, the game is over, and both teams are there with players listed. |
-| Schedule | It reads as a schedule for the season asked for, and lists at least as many games as the last saved copy. |
+| Schedule | It reads as a schedule for the season asked for, still lists every game the last saved copy has as finished, and lists at least nine tenths as many games in all. A few fewer is normal: a playoff series that ends early drops the games it doesn't need. |
 | Team roster | It reads as a stats.nba.com answer with a roster table and a coaches table, it lists at least one player, and every row is for the team and the season asked for. |
 | Season totals, draft combine, draft history, player index, player details | It lists at least one player, each with an ID. The combine is for the season asked for and the details are for the player asked for. A finished season's totals list 300 players or more, the draft history 5,000 picks or more, and the player index 3,000 players or more: asked without its history it lists about 130. |
 | Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
@@ -515,7 +526,8 @@ The list has two parts, and a file in either is treated the same:
 - **The rows a person listed** are in `database/seeds/ops.source_gaps.csv`. A new row is a one-line
   change to the file and a commit. The first 29 rows were found on Nov 22, 2026, when the whole backfill
   was read, 61 more on Nov 23, when the audit was widened to all eight files, and 18 on Dec 1, when the
-  2026-27 games fetched so far were read.
+  2026-27 games fetched so far were read. Five more came on Jan 1, 2027, when the audit began to look at
+  each part of a tracking and a hustle box score.
 - **The rows swish listed by itself** are in `_listed_gaps.jsonl` at the top of the live archive. The
   watch adds a line when a week of asking hasn't helped, and a later line when the NBA has repaired the
   file and it comes off the list. Nothing is ever taken out of the file, so it is also the record of

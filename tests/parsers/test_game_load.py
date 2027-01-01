@@ -346,6 +346,36 @@ def test_a_flawed_file_loses_only_the_statistics_that_are_zero_for_everyone() ->
     assert sum(row[2] == "tracking" for row in load.stats) == 270
 
 
+def test_a_flawed_tracking_file_loses_the_shots_that_were_hardly_followed() -> None:
+    def four_contested(whole: Any) -> None:
+        players = [
+            player["statistics"]
+            for side in ("awayTeam", "homeTeam")
+            for player in whole["boxScorePlayerTrack"][side]["players"]
+        ]
+        for number, player in enumerate(players):
+            player["contestedFieldGoalsAttempted"] = 1 if number < 4 else 0
+
+    found = files(SPURS_ROCKETS)
+    assert found.tracking is not None
+    content = changed(game_file(SPURS_ROCKETS, box_scores.TRACKING), four_contested)
+    found = replace(found, tracking=replace(found.tracking, value=box_scores.read_tracking(content)))
+
+    def names(load: GameLoad) -> set[str]:
+        return {row[3] for row in load.stats if row[2] == "tracking"}
+
+    whole = names(put_together(SPURS_ROCKETS, found))
+    flawed = names(put_together(SPURS_ROCKETS, found, gaps={"nba_stats/boxscoreplayertrackv3": "flawed"}))
+    # A shot nobody was seen to contest is counted as uncontested, so all four counts go. The rest stays.
+    assert whole - flawed == {
+        "contested_field_goals_made",
+        "contested_field_goals_attempted",
+        "uncontested_field_goals_made",
+        "uncontested_field_goals_attempted",
+    }
+    assert len(whole) == 15 and flawed < whole
+
+
 def test_a_statistic_of_a_player_the_box_score_says_did_not_play_is_left_out() -> None:
     found = files(SPURS_ROCKETS)
     assert found.tracking is not None

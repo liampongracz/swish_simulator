@@ -12,6 +12,7 @@ from swish.collectors import audit, gaps
 from swish.collectors.fetcher import Fetcher, Result
 from swish.collectors.gaps import Gap, Gaps, Kind
 from swish.collectors.sources import games, schedule
+from swish.parsers.sources import box_scores
 from tests.collectors.helpers import (
     SETTINGS,
     STATS_GAME,
@@ -323,6 +324,100 @@ def test_a_hustle_box_score_of_zeros_is_found(home: Path, no_gaps: None) -> None
 
     found = _findings(home, SavedResponses(), {"boxscorehustlev2": all_zero})
     assert found == {"boxscorehustlev2": "every hustle statistic is zero"}
+
+
+def _sides(whole: Any) -> list[dict[str, Any]]:
+    """Every player's statistics in a tracking or a hustle box score."""
+    (box,) = (part for name, part in whole.items() if name.startswith("boxScore"))
+    return [player["statistics"] for side in ("awayTeam", "homeTeam") for player in box[side]["players"]]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "statistics", "problem"),
+    [
+        (
+            # As PHX at UTA of 2024-12-13 has it.
+            "boxscoreplayertrackv3",
+            ("contestedFieldGoalsMade", "contestedFieldGoalsAttempted"),
+            "the players of both teams add up to 0 contestedFieldGoalsAttempted (a whole game has at least "
+            "30)",
+        ),
+        (
+            "boxscoreplayertrackv3",
+            ("uncontestedFieldGoalsAttempted", "defendedAtRimFieldGoalsAttempted"),
+            "the players of both teams add up to 0 uncontestedFieldGoalsAttempted (a whole game has at least "
+            "45), 0 defendedAtRimFieldGoalsAttempted (a whole game has at least 12)",
+        ),
+        (
+            "boxscoreplayertrackv3",
+            ("reboundChancesTotal",),
+            "the players of both teams add up to 0 reboundChancesTotal (a whole game has at least 50)",
+        ),
+        (
+            # Speed is given for each player only, and a team's total of it means nothing.
+            "boxscoreplayertrackv3",
+            ("speed",),
+            "the players of both teams add up to 0 speed (a whole game has at least 30)",
+        ),
+        (
+            # As the NBA has a game's hustle before it has filled all of it in.
+            "boxscorehustlev2",
+            ("screenAssistPoints", "boxOutPlayerTeamRebounds", "boxOutPlayerRebounds", "defensiveBoxOuts"),
+            "the players of both teams add up to 0 screenAssistPoints (a whole game has at least 1), 0 "
+            "boxOutPlayerTeamRebounds (a whole game has at least 1)",
+        ),
+        (
+            "boxscorehustlev2",
+            ("deflections",),
+            "the players of both teams add up to 0 deflections (a whole game has at least 1)",
+        ),
+    ],
+)
+def test_a_part_of_a_box_score_that_was_not_measured_is_found(
+    home: Path, no_gaps: None, endpoint: str, statistics: tuple[str, ...], problem: str
+) -> None:
+    def zeros(whole: Any) -> None:
+        for player in _sides(whole):
+            player.update(dict.fromkeys(statistics, 0))
+
+    assert _findings(home, SavedResponses(), {endpoint: zeros}) == {endpoint: problem}
+    # The rest of the file holds, so only that part is to be left out.
+    assert audit.kind_of(problem) is Kind.FLAWED
+
+
+def test_shots_that_were_followed_for_part_of_the_game_are_found(home: Path, no_gaps: None) -> None:
+    def a_few(whole: Any) -> None:
+        for number, player in enumerate(_sides(whole)):
+            player["contestedFieldGoalsAttempted"] = 1 if number < 13 else 0
+
+    found = _findings(home, SavedResponses(), {"boxscoreplayertrackv3": a_few})
+    assert found["boxscoreplayertrackv3"].startswith("the players of both teams add up to 13 contested")
+
+
+def test_a_statistic_that_can_be_zero_for_everyone_is_not_a_finding(home: Path, no_gaps: None) -> None:
+    def quiet_night(whole: Any) -> None:
+        for player in _sides(whole):
+            player.update(
+                dict.fromkeys(
+                    ("chargesDrawn", "offensiveBoxOuts", "defensiveBoxOuts", "looseBallsRecoveredOffensive"),
+                    0,
+                )
+                if "chargesDrawn" in player
+                else dict.fromkeys(("secondaryAssists", "freeThrowAssists"), 0)
+            )
+
+    assert (
+        _findings(
+            home, SavedResponses(), {"boxscorehustlev2": quiet_night, "boxscoreplayertrackv3": quiet_night}
+        )
+        == {}
+    )
+
+
+def test_the_audit_and_the_parser_hold_a_tracking_box_score_against_the_same_numbers() -> None:
+    assert {
+        box_scores.stat_name(stat): least for stat, least in audit.LEAST_TRACKED_BY_PLAYERS.items()
+    } == box_scores.LEAST_TRACKED
 
 
 @pytest.mark.parametrize(

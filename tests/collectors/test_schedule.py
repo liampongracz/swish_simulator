@@ -1,5 +1,6 @@
 """The schedule collector saves a season's schedule when it changes, and reads which games to pull."""
 
+import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,10 @@ from swish.archive import Archive, companion_files
 from swish.collectors import CollectorError
 from swish.collectors.fetcher import Fetcher, Result
 from swish.collectors.sources import schedule
+from swish.parsers.sources.schedule import read_schedule
 from tests.collectors.helpers import SETTINGS, SavedResponses, changed, clock, schedule_file
 from tests.helpers import FakeClock, repo_paths
+from tests.parsers.helpers import database, team_names
 
 
 def fetcher(home: Path, transport: SavedResponses, time: FakeClock) -> Fetcher:
@@ -123,15 +126,97 @@ def test_a_schedule_is_saved_again_only_when_it_has_changed(home: Path) -> None:
     assert loaded is not None and loaded.fetched_at == time.now()
 
 
-def test_a_schedule_with_fewer_games_than_the_last_copy_is_turned_down(home: Path) -> None:
+def test_a_game_with_no_time_yet_and_a_postponed_one_have_no_tip_time(home: Path) -> None:
+    def alter(whole: Any) -> None:
+        by_id = {
+            game["gameId"]: game for day in whole["leagueSchedule"]["gameDates"] for game in day["games"]
+        }
+        ids = sorted(game_id for game_id, game in by_id.items() if game["gameStatus"] == 1)[:5]
+        midnight, words, off, flagged, moved = (by_id[game_id] for game_id in ids)
+        # A Cup game before its opponent and its time are known, as the NBA listed six in November 2026.
+        midnight["gameDateTimeEst"] = f"{midnight['gameDateEst'][:10]}T00:00:00Z"
+        midnight["gameDateTimeUTC"] = f"{midnight['gameDateEst'][:10]}T05:00:00Z"
+        words["gameStatusText"] = "TBD "
+        # A postponed game keeps the time it was to be played at, and even a status.
+        off["gameStatusText"] = "PPD"
+        flagged["postponedStatus"], flagged["gameStatus"] = "Y", 3
+        # A game that was postponed and has its new time is a game like any other.
+        moved["postponedStatus"] = "A"
+        whole["changed"] = ids
+
+    content = changed(schedule_file(), alter)
+    games = {game.game_id: game for game in schedule.read(content).games}
+    before = {game.game_id: game for game in schedule.read(schedule_file()).games}
+    midnight, words, off, flagged, moved = (games[game_id] for game_id in json.loads(content)["changed"])
+
+    assert all(each.tip_at is None for each in (midnight, words, off, flagged))
+    assert [each.postponed for each in (midnight, words, off, flagged, moved)] == [
+        False, False, True, True, False,
+    ]  # fmt: skip
+    assert not flagged.finished and not flagged.in_progress
+    assert moved == before[moved.game_id] and moved.tip_at is not None
+    assert all(games[each] == before[each] for each in set(before) - set(json.loads(content)["changed"]))
+
+    # The parser reads the same file the same way, game by game.
+    names = team_names(database(home))
+    both = [read for read in read_schedule(content, names).games if read.game_id in games]
+    assert len(both) == len(games) - 1  # The Cup final's teams aren't known, which the parser leaves out.
+    for read in both:
+        mine = games[read.game_id]
+        assert (read.status == "postponed") == mine.postponed, read.game_id
+        # The parser keeps the time a postponed game was to be played at, and marks the game. No pull
+        # may be planned for that time, so the collectors have none.
+        assert mine.tip_at == (None if mine.postponed else read.tip_at), read.game_id
+
+
+def test_a_schedule_that_drops_games_nobody_will_play_is_kept(home: Path) -> None:
     paths, transport, time = repo_paths(home), SavedResponses(), clock()
     runner = fetcher(home, transport, time)
     runner.run([schedule.job(paths)])
+    # As when a playoff series ends early and its last games are taken off.
     transport.schedule = changed(schedule_file(), without_the_last_day)
     (outcome,) = runner.run([schedule.job(paths)])
 
+    assert outcome.result is Result.SAVED
+    loaded = schedule.load(paths, "2026-27")
+    assert loaded is not None and loaded.listed == 69
+
+
+def test_a_schedule_that_lost_a_finished_game_is_turned_down(home: Path) -> None:
+    paths, transport, time = repo_paths(home), SavedResponses(), clock()
+    runner = fetcher(home, transport, time)
+    runner.run([schedule.job(paths)])
+    before = schedule.load(paths, "2026-27")
+    assert before is not None
+    gone = next(game.game_id for game in before.games if game.finished)
+
+    def without_it(whole: Any) -> None:
+        for day in whole["leagueSchedule"]["gameDates"]:
+            day["games"] = [game for game in day["games"] if game["gameId"] != gone]
+
+    transport.schedule = changed(schedule_file(), without_it)
+    (outcome,) = runner.run([schedule.job(paths)])
     assert outcome.result is Result.REJECTED
-    assert outcome.detail == "it lists 69 games, fewer than the 70 in the last saved copy"
+    assert outcome.detail == (
+        f"it no longer lists 1 of the finished games in the last saved copy, such as {gone}"
+    )
+
+
+def test_a_schedule_with_far_fewer_games_than_the_last_copy_is_turned_down(home: Path) -> None:
+    paths, transport, time = repo_paths(home), SavedResponses(), clock()
+    runner = fetcher(home, transport, time)
+    runner.run([schedule.job(paths)])
+
+    def cut_short(whole: Any) -> None:
+        # Every finished game is still there.
+        for day in whole["leagueSchedule"]["gameDates"]:
+            day["games"] = [game for game in day["games"] if game["gameStatus"] == 3]
+
+    transport.schedule = changed(schedule_file(), cut_short)
+    (outcome,) = runner.run([schedule.job(paths)])
+
+    assert outcome.result is Result.REJECTED
+    assert outcome.detail.endswith("games, far fewer than the 70 in the last saved copy")
     assert outcome.companion is not None
     assert outcome.companion.path.startswith("_rejected/nba_live/scheduleleaguev2/2026-27/")
     # The good copy is still the one the other collectors read.

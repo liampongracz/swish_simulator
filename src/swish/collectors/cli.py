@@ -1572,6 +1572,9 @@ def backfill_odds_command(
     fetcher = _fetcher(runtime, clock, settings)
     keep = rules.backfill.keep_credits
 
+    def days_of(works: Sequence[DayWork]) -> str:
+        return _listed_days(sorted({work.day for work in works}))
+
     def step_line(step: Step, works: Sequence[DayWork], indent: str, name: str) -> str:
         where, to_buy, _, _ = odds_backfill.totals(works)
         calls = sum(where.values())
@@ -1591,7 +1594,10 @@ def backfill_odds_command(
         span = f", {start or days[0]} to {end or days[-1]}" if days and (start or end) else ""
         typer.echo(f"Odds backfill: {', '.join(names)}{span}. {_many(len(days), 'game day')}.")
         if report.left_to_live:
-            typer.echo(f"  {_listed_days(report.left_to_live)} left out: collected live, or not over yet.")
+            typer.echo(
+                f"  {_listed_days(report.left_to_live)} left out: not over yet, or the daily run may still "
+                "buy back what they miss."
+            )
         for step in steps:
             mine = [work for work in works if work.step.number == step.number]
             typer.echo(step_line(step, mine, "  ", f"{step.number}. {step.name}"))
@@ -1619,6 +1625,18 @@ def backfill_odds_command(
                 f"To buy: {_many(where[Where.TO_BUY], 'call')} for up to {to_buy:,} credits. With {pace:g} "
                 f"seconds between calls that takes {_hours(seconds)}."
             )
+            waiting = [work for work in works if work.needs_lines and work.to_buy]
+            if waiting:
+                held, cost, _, _ = odds_backfill.totals(waiting)
+                lines = next(step for step in every if step.rule.lines)
+                first_then = (
+                    "comes first and buys them" if lines in steps else "isn't in this run. Buy it first"
+                )
+                typer.echo(
+                    f"  {_many(held[Where.TO_BUY], 'call')} of those, for up to {cost:,} credits, can't be "
+                    f"made until their day's game lines are all in: {days_of(waiting)}. "
+                    f"Step {lines.number}, {lines.name}, {first_then}."
+                )
         else:
             typer.echo("Nothing is left to buy.")
         if left is not None:
@@ -1694,8 +1712,13 @@ def backfill_odds_command(
         if report.credits is not None:
             line += f". The Odds API says {report.credits.remaining:,} remain"
         typer.echo(line + ".")
-    elif report.ended is None and not report.held_back:
+    elif report.ended is None and not report.held_back and not report.waiting:
         typer.echo("Nothing to buy.")
+    if report.waiting:
+        typer.echo(
+            f"No props were bought for {days_of(report.waiting)}: the game lines aren't all "
+            "in. Buy the game-line step for them first."
+        )
     if results[Where.TURNED_DOWN]:
         typer.echo(
             f"An answer that was turned down is kept under {paths.archive_rejected} for a look. One "
@@ -1722,14 +1745,16 @@ def backfill_odds_command(
             err=True,
         )
     elif report.ended is Ended.STEP_NOT_COVERED and at is not None:
+        stage, rest = ("partway through", "the rest of it") if report.partway else ("before", "the step")
         typer.echo(
-            f"Stopped before step {at.step.number}, {at.step.name}: {remain}, and the step would leave "
+            f"Stopped {stage} step {at.step.number}, {at.step.name}: {remain}, and {rest} would leave "
             f"fewer than the {keep:,} kept for the live snapshots. To buy part of it, name a season or "
             "dates."
         )
     elif report.ended is Ended.DAY_NOT_COVERED and at is not None:
+        stage, rest = ("partway through", "the rest of it") if report.partway else ("before", "the day")
         typer.echo(
-            f"Stopped before {at.day}: {remain}, and the day would leave fewer than the {keep:,} kept "
+            f"Stopped {stage} {at.day}: {remain}, and {rest} would leave fewer than the {keep:,} kept "
             "for the live snapshots."
         )
     words = [f"{results[each]:,} {each.value}" for each in Where if results[each]]
@@ -1764,6 +1789,14 @@ def backfill_injuries_command(
         str | None, typer.Option("--from", help="The first day to fetch, such as 2024-03-14.")
     ] = None,
     last: Annotated[str | None, typer.Option("--to", help="The last day to fetch.")] = None,
+    recheck: Annotated[
+        bool,
+        typer.Option(
+            "--recheck-not-there",
+            help="Ask again for the reports an earlier run wrote down as not there, too. For reports that "
+            "were turned away while the NBA was refusing this computer.",
+        ),
+    ] = False,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Print what there is to fetch. Fetch nothing.")
     ] = False,
@@ -1869,7 +1902,7 @@ def backfill_injuries_command(
         line = f"{count} {fetched.work.day}  {_many(sum(fetched.results.values()), 'report')}: "
         line += ", ".join(parts) or "none"
         if fetched.unchecked:
-            line += ". With no saved report to check the host by, these are asked for again next time"
+            line += ". With no saved report to check the host by, those not there are asked for next time"
         typer.echo(line + ".")
 
     awake = None if dry_run else keep_awake()
@@ -1878,7 +1911,7 @@ def backfill_injuries_command(
     try:
         report = injury_backfill.run(
             paths, rules, runtime.settings.collectors.daily, fetcher, clock, schedules,
-            first=start, last=end, dry_run=dry_run, on_survey=show_survey, on_day=show_day,
+            first=start, last=end, dry_run=dry_run, recheck=recheck, on_survey=show_survey, on_day=show_day,
         )  # fmt: skip
     except KeyboardInterrupt:
         _load_manifest(paths)

@@ -86,6 +86,31 @@ _MATCHUP_TIMES = ("matchupMinutes", "matchupMinutesSort", "partialPossessions")
 TRACKING_GROUP = "tracking"
 HUSTLE_GROUP = "hustle"
 _LEFT_OUT = {TRACKING_GROUP: {"minutes", "assists"}, HUSTLE_GROUP: {"minutes", "points"}}
+# The least all of a game's players have between them in a whole game, for the parts of the tracking box
+# score that can be missing while the rest is there. The audit in ``swish.collectors`` has the same
+# numbers, with what they rest on, and lists a file that falls short of one as flawed.
+LEAST_TRACKED = {
+    "contested_field_goals_attempted": 30,
+    "uncontested_field_goals_attempted": 45,
+    "defended_at_rim_field_goals_attempted": 12,
+    "rebound_chances_total": 50,
+    "speed": 30,
+}
+# What is measured together, so when one of them falls short none of them can be used. Every shot is either
+# contested or not: when none was seen to be contested, all of them are counted as uncontested.
+_MEASURED_TOGETHER = (
+    frozenset(
+        {
+            "contested_field_goals_made",
+            "contested_field_goals_attempted",
+            "uncontested_field_goals_made",
+            "uncontested_field_goals_attempted",
+        }
+    ),
+    frozenset({"defended_at_rim_field_goals_made", "defended_at_rim_field_goals_attempted"}),
+    frozenset({"rebound_chances_offensive", "rebound_chances_defensive", "rebound_chances_total"}),
+    frozenset({"speed"}),
+)
 # A share that the made and attempted counts beside it give.
 _SHARE = "Percentage"
 
@@ -345,6 +370,22 @@ class PlayerStats:
         """The statistics that are zero for every player."""
         names = {name for stats in self.players.values() for name in stats}
         return {name for name in names if not any(stats.get(name) for stats in self.players.values())}
+
+    def not_measured(self) -> set[str]:
+        """In a file that is known to have a part wrong, the statistics that weren't measured: the ones
+        that are zero for every player, and the ones a whole game has far more of."""
+        names = self.always_zero()
+        if self.group != TRACKING_GROUP:
+            return names
+        short = {
+            name
+            for name, least in LEAST_TRACKED.items()
+            if sum(stats.get(name, 0.0) for stats in self.players.values()) < least
+        }
+        for together in _MEASURED_TOGETHER:
+            if together & short:
+                names |= together
+        return names
 
 
 def _read_stats(content: bytes, key: str, group: str, what: str) -> PlayerStats:

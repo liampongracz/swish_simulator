@@ -20,10 +20,14 @@ Props are bought one game at a time, at the snapshots a step names.
   closing snapshot is planned around. So a day's game lines are bought in two rounds, and its props
   only once its game lines are in. A game the books never listed has no line to close and no props to
   ask for.
-- **Days the live collectors had.** A day whose own plan holds odds pulls was collected live, and a day
-  that isn't over yet still will be. The backfill leaves both alone.
+- **Days the live collectors had.** What a live pull saved counts like a past snapshot of the same
+  time, so on such a day only what is missing is bought: a step the live collectors didn't have yet, or
+  the snapshots from before the day's first live one. A day that isn't over, or whose missed snapshots
+  the daily run may still be buying back, is left alone.
 - **Credits.** Every answer says how many credits remain. The backfill stops before a step the
-  remainder doesn't cover and before a day that would leave fewer than ``keep_credits``.
+  remainder doesn't cover, before a day or a round of it that would leave fewer than ``keep_credits``,
+  and at any answer after which the next call could. Before the first call of a copy nobody knows what
+  remains, so the checks begin with its answer.
 - **Failures.** A call that gets no usable answer, such as one refused for coming too fast, is tried
   again after the host's waits, and the next call waits a few seconds. The run ends at the first call
   that fails every try, and after three answers in a row that fail their check.
@@ -48,6 +52,10 @@ from swish.collectors.sources.odds import Catalog, Credits, Listed
 from swish.collectors.sources.schedule import Game, Schedule
 from swish.common import BackfillStepSettings, Clock, DailySettings, OddsSettings, Paths, PropsSettings
 
+# On a day the live collectors had, a snapshot from this long before a tip, or later, is near enough to
+# know what the books said of the game. It reaches the pre-tip snapshot of the days when that was taken
+# 30 minutes before the tip.
+_NEAR_A_TIP = timedelta(minutes=30)
 # With every game taken to be listed by the books, a day can be priced before any of it is bought.
 _FAR_AHEAD = datetime.max.replace(tzinfo=UTC)
 # A day's game lines take two rounds: the snapshots around each start are known after the first.
@@ -113,7 +121,8 @@ class DayWork:
     asks: tuple[Ask, ...] = ()
     # Games the day's game-line snapshots never list, whose props can't be asked for.
     unlisted: int = 0
-    # The step buys props and the day's game lines aren't all bought, so the games' IDs aren't known.
+    # The step buys props and the day's game lines aren't all in, so the games' IDs aren't known. When
+    # the day is only being priced it has its asks all the same, and none can be made yet.
     needs_lines: bool = False
 
     @property
@@ -152,14 +161,18 @@ class Report:
 
     # Every step's asks for every day, as they stood before the run, with each day priced in full.
     survey: list[DayWork]
-    # Days left out because the live collectors had them, or because they aren't over.
+    # Days left out because they aren't over, or because the daily run may still buy back what they miss.
     left_to_live: list[date] = field(default_factory=list)
     bought: list[DayBought] = field(default_factory=list)
     # Steps not bought because fewer credits remain than they ask for.
     held_back: list[Step] = field(default_factory=list)
+    # Days whose props weren't bought because their game lines aren't all in.
+    waiting: list[DayWork] = field(default_factory=list)
     ended: Ended | None = None
     # The step, and for a day that isn't covered the day, at which the run ended early.
     ended_at: DayWork | None = None
+    # It ended with some of that day, or of that step, already bought.
+    partway: bool = False
     problem: str | None = None
     credits: Credits | None = None
 
@@ -169,7 +182,8 @@ class Report:
 
 
 class _StopBuyingError(Exception):
-    """Raised from inside a round to end the run: a call failed, or answers keep failing their check."""
+    """Raised from inside a day to end the run: a call failed, answers keep failing their check, or too
+    few credits are left for the rest of the day."""
 
     def __init__(self, why: Ended, problem: str) -> None:
         super().__init__(problem)
@@ -180,7 +194,10 @@ class _StopBuyingError(Exception):
 
 
 def _key(endpoint: str, game_id: str | None, slot_at: datetime | None, markets: object) -> _Key:
-    return (endpoint, game_id, slot_at.astimezone(UTC) if slot_at is not None else None, str(markets))
+    # The same markets make the same ask in whatever order they are written, so a row moved in the seed
+    # file doesn't buy everything again.
+    named = ",".join(sorted(str(markets).split(",")))
+    return (endpoint, game_id, slot_at.astimezone(UTC) if slot_at is not None else None, named)
 
 
 def _key_of(pull: PlannedPull) -> _Key:
@@ -195,6 +212,8 @@ class Shelf:
         self._held: dict[tuple[str, date], dict[_Key, tuple[Where, int | None]]] = {}
         self._listed: dict[tuple[str, date], dict[str, Listed]] = {}
         self._settled: dict[tuple[str, date], bool] = {}
+        # When each game-line snapshot of a day the live collectors had was for. Empty for other days.
+        self._beside_live: dict[tuple[str, date], list[datetime]] = {}
         self._not_there = _read_log(paths)
 
     def where(self, season: str, day: date, pull: PlannedPull) -> tuple[Where, int | None]:
@@ -210,13 +229,22 @@ class Shelf:
             self._listed[season, day] = odds.past_listings(self._paths, season, day, games)
         return self._listed[season, day]
 
-    def settled(self, season: str, day: date, grid: Callable[[], Iterable[PlannedPull]]) -> bool:
-        """Whether every game-line snapshot of the day that doesn't depend on a start time is in. From
-        then on, what the day's snapshots list is final. ``grid`` gives those snapshots when asked."""
+    def settled(
+        self, season: str, day: date, tips: Iterable[datetime], grid: Callable[[], Iterable[PlannedPull]]
+    ) -> bool:
+        """Whether what the day's snapshots list is final, so its closing lines and props can be planned.
+
+        It is once every game-line snapshot that doesn't depend on a start time is in. ``grid`` gives
+        those snapshots when asked. A day the live collectors had may lack some of them for good, and the
+        times they are taken at have changed since. There it is enough that one is in from shortly
+        before each of the ``tips``.
+        """
         if (season, day) not in self._settled:
-            self._settled[season, day] = all(
-                self.where(season, day, pull)[0] is not Where.TO_BUY for pull in grid()
-            )
+            self._day(season, day)
+            beside = self._beside_live[season, day]
+            self._settled[season, day] = bool(
+                beside and all(any(tip - _NEAR_A_TIP <= at <= tip for at in beside) for tip in tips)
+            ) or all(self.where(season, day, pull)[0] is not Where.TO_BUY for pull in grid())
         return self._settled[season, day]
 
     def forget(self, season: str, day: date, lines: bool = True) -> None:
@@ -249,6 +277,8 @@ class Shelf:
     def _day(self, season: str, day: date) -> dict[_Key, tuple[Where, int | None]]:
         if (season, day) not in self._held:
             held: dict[_Key, tuple[Where, int | None]] = {}
+            lines: list[datetime] = []
+            had_live = False
             for endpoint in sorted(odds.PAST):
                 # A good copy counts before a turned-down one, whichever came first.
                 for where, rejected in ((Where.TURNED_DOWN, True), (Where.SAVED, False)):
@@ -257,13 +287,24 @@ class Shelf:
                         # An answer that was turned down and cost nothing, such as an error page that
                         # isn't The Odds API's own, settles nothing. The ask is made again.
                         if where is Where.SAVED or charged:
-                            held[_companion_key(companion)] = (where, charged)
+                            held[_companion_key(companion, endpoint)] = (where, charged)
+                            if endpoint == odds.BOUGHT_BACK and companion.slot_at is not None:
+                                lines.append(companion.slot_at)
+                # A live pull had the same prices at the same time. What it was charged says nothing of
+                # what a past snapshot costs, and one that was turned down can still be bought.
+                for companion in saved_on(self._paths, odds.SOURCE, odds.LIVE_OF[endpoint], season, day):
+                    held[_companion_key(companion, endpoint)] = (Where.SAVED, None)
+                    if endpoint == odds.BOUGHT_BACK and companion.slot_at is not None:
+                        lines.append(companion.slot_at)
+                        had_live = True
             self._held[season, day] = held
+            self._beside_live[season, day] = lines if had_live else []
         return self._held[season, day]
 
 
-def _companion_key(companion: Companion) -> _Key:
-    return _key(companion.endpoint, companion.game_id, companion.slot_at, companion.params.get("markets", ""))
+def _companion_key(companion: Companion, endpoint: str) -> _Key:
+    """The ask for a past snapshot, at ``endpoint``, that a saved answer settles."""
+    return _key(endpoint, companion.game_id, companion.slot_at, companion.params.get("markets", ""))
 
 
 def _read_log(paths: Paths) -> set[_Key]:
@@ -302,10 +343,13 @@ def game_days(
     return dict(sorted(days.items()))
 
 
-def left_to_live(paths: Paths, day: date, daily: DailySettings, now: datetime) -> bool:
-    """Whether a day belongs to the live collectors: it isn't over yet, or its own plan holds odds pulls."""
+def left_to_live(paths: Paths, day: date, daily: DailySettings, rules: OddsSettings, now: datetime) -> bool:
+    """Whether a day is still the live collectors': it isn't over yet, or its own plan holds odds pulls
+    and the daily run may yet buy back the ones it missed."""
     if now < planner.day_start(day + timedelta(days=1), daily):
         return True
+    if now >= planner.day_start(day + timedelta(days=1 + rules.buy_back_days), daily):
+        return False
     plan = plans.read_plan(paths, day)
     return plan is not None and any(pull.source == odds.SOURCE for pull in plan.pulls)
 
@@ -334,7 +378,8 @@ def plan_day(
     def grid() -> list[PlannedPull]:
         return [odds.past(pull) for pull in odds.planned(day, playing, plain, books, season, {})]
 
-    settled = shelf.settled(season, day, grid)
+    tips = [game.tip_at for game in playing if game.tip_at is not None]
+    settled = shelf.settled(season, day, tips, grid)
     listed = shelf.listed(season, day, playing)
     if step.rule.lines and not settled and not price:
         # Until the grid is in, the last snapshot before each start isn't known, so a start read from
@@ -360,7 +405,19 @@ def plan_day(
         asks.append(Ask(bought, where, event.event_id if event is not None else None, charged))
     unlisted = sum(1 for game in playing if game.game_id not in listed) if settled else 0
     asks.sort(key=lambda ask: (ask.pull.slot_at, ask.pull.game_id or ""))
-    return DayWork(step, season, day, tuple(asks), unlisted=unlisted)
+    return DayWork(
+        step,
+        season,
+        day,
+        tuple(asks),
+        unlisted=unlisted,
+        needs_lines=not step.rule.lines and not settled,
+    )
+
+
+def _covers(left: Credits | None, cost: int, keep: int) -> bool:
+    """Whether the credits that remain cover ``cost`` and leave ``keep``. True when nobody knows yet."""
+    return left is None or left.remaining - cost >= keep
 
 
 def _job_of(ask: Ask) -> Job:
@@ -381,10 +438,21 @@ def _buy_day(
 ) -> DayBought:
     """Buy one step of one day, in as many rounds as it takes. Raises _StopBuyingError to end the run."""
     bought = DayBought(work)
+    keep = rules.backfill.keep_credits
+
+    def stop(why: Ended, problem: str) -> _StopBuyingError:
+        stopping = _StopBuyingError(why, problem)
+        bought.problem = problem
+        stopping.bought = bought
+        return stopping
+
     for _ in range(_MOST_ROUNDS):
         asks = work.to_buy
         if not asks:
             break
+        if not _covers(odds.read_credits(paths), work.cost_to_buy, keep):
+            # The second round buys the closing lines, which the day's first count of it didn't have.
+            raise stop(Ended.DAY_NOT_COVERED, "too few credits remain for the rest of the day")
         owner: dict[int, Ask] = {}
         jobs: list[Job] = []
         for ask in asks:
@@ -393,9 +461,9 @@ def _buy_day(
             jobs.append(job)
 
         def ended(outcome: Outcome, owner: dict[int, Ask] = owner) -> None:
-            ask = owner[id(outcome.job)]
+            ask = owner.pop(id(outcome.job))
             at = clock.now()
-            odds.note_credits(paths, outcome.headers, at)
+            left = odds.note_credits(paths, outcome.headers, at)
             bought.charged += odds.charged(outcome.headers) or 0
             if outcome.tries:
                 bought.planned += ask.cost
@@ -406,12 +474,16 @@ def _buy_day(
                 bought.results[Where.TURNED_DOWN] += 1
                 turned_down[0] += 1
                 if turned_down[0] >= _MOST_TURNED_DOWN:
-                    raise _StopBuyingError(Ended.TURNED_DOWN, outcome.detail)
+                    raise stop(Ended.TURNED_DOWN, outcome.detail)
             elif outcome.absent:
                 bought.results[Where.NOT_THERE] += 1
                 shelf.note_not_there(ask.pull, at, outcome.detail)
             else:
-                raise _StopBuyingError(Ended.FAILED, outcome.detail)
+                raise stop(Ended.FAILED, outcome.detail)
+            # The credits are checked at every answer too. The live collectors spend them meanwhile, and
+            # the first answer of a copy is the first to say how many there are.
+            if owner and not _covers(left, max(each.cost for each in owner.values()), keep):
+                raise stop(Ended.DAY_NOT_COVERED, "too few credits remain for the next call")
 
         def put_aside(retry: Retry) -> None:
             if on_retry is not None:
@@ -420,10 +492,6 @@ def _buy_day(
 
         try:
             fetcher.run(jobs, ended, on_retry=put_aside)
-        except _StopBuyingError as stop:
-            bought.problem = stop.problem
-            stop.bought = bought
-            raise
         finally:
             shelf.forget(work.season, work.day, lines=work.step.rule.lines)
         work = plan_day(shelf, work.step, work.season, work.day, games, rules, books)
@@ -452,7 +520,7 @@ def survey(
     ]
     mine = []
     for season, day, games in days:
-        if left_to_live(paths, day, daily, now):
+        if left_to_live(paths, day, daily, rules, now):
             skipped.append(day)
         else:
             mine.append((season, day, games))
@@ -502,28 +570,52 @@ def run(
     games_on = {
         (each.season, day): games for each in schedules for day, games in game_days(each, first, last).items()
     }
+    keep = rules.backfill.keep_credits
     turned_down = [0]
     for step in chosen:
-        days = [work for work in found if work.step.number == step.number and work.to_buy]
+        # Each step is priced again from what is in by now: the steps before it have bought game lines,
+        # which say what the books listed and when each game started.
+        days = [
+            plan_day(shelf, step, season, day, games, rules, books, price=True)
+            for season, day, games in (
+                (work.season, work.day, games_on[work.season, work.day])
+                for work in found
+                if work.step.number == step.number
+            )
+        ]
+        days = [work for work in days if work.to_buy]
         if not days:
             continue
         left = odds.read_credits(paths)
         if step.rule.needs_credits and (left is None or left.remaining < step.rule.needs_credits):
             report.held_back.append(step)
             continue
-        if (
-            left is not None
-            and left.remaining - sum(work.cost_to_buy for work in days) < rules.backfill.keep_credits
-        ):
+        # A day whose game lines aren't in buys no props in this step, so it costs the step nothing.
+        costs = [0 if work.needs_lines else work.cost_to_buy for work in days]
+        if not _covers(left, sum(costs), keep):
             report.ended, report.ended_at = Ended.STEP_NOT_COVERED, days[0]
             break
+        step_is_covered = left is not None
         if on_step is not None:
             on_step(step, days)
-        for priced in days:
+        for at, priced in enumerate(days):
             games = games_on[priced.season, priced.day]
             work = plan_day(shelf, step, priced.season, priced.day, games, rules, books)
+            if work.needs_lines:
+                report.waiting.append(work)
+                if on_day is not None:
+                    on_day(DayBought(work))
+                continue
             left = odds.read_credits(paths)
-            if left is not None and left.remaining - work.cost_to_buy < rules.backfill.keep_credits:
+            if left is not None and not step_is_covered:
+                # Nobody knew what remained when the step began. Now the step can be held against it.
+                step_is_covered = True
+                if not _covers(left, sum(costs[at:]), keep):
+                    report.ended, report.ended_at, report.partway = Ended.STEP_NOT_COVERED, work, True
+                    break
+            # The day's closing lines are only planned once its other game lines are in, so the day is
+            # held against its full price.
+            if not _covers(left, max(costs[at], work.cost_to_buy), keep):
                 report.ended, report.ended_at = Ended.DAY_NOT_COVERED, work
                 break
             try:
@@ -534,6 +626,7 @@ def run(
                 report.ended, report.ended_at, report.problem = stop.why, work, stop.problem
                 if stop.bought is not None:
                     report.bought.append(stop.bought)
+                    report.partway = bool(stop.bought.results)
                 break
             report.bought.append(bought)
             if on_day is not None:
