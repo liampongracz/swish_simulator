@@ -130,9 +130,14 @@ def test_an_hour_without_a_network_sends_one_alert_once_it_is_over(
     (missed,) = by_family["snapshot_missed"]
     assert (missed.level, missed.send_count, missed.open) == ("morning", 0, True)
     assert missed.message.startswith("The labeled odds snapshot due at 5:00 PM was missed.")
-    # The timed pulls failed all the while, which was one alert of its own, kept from the phone.
-    (failing,) = by_family["job_failing"]
-    assert (failing.key, failing.level, failing.open) == ("job_failing/timed_pulls", "morning", False)
+    # The timed pulls and the game-day signal failed all the while. Each was one alert of its own, kept from
+    # the phone.
+    failing = {alert.key: (alert.level, alert.send_count, alert.open) for alert in by_family["job_failing"]}
+    assert failing == {
+        "job_failing/timed_pulls": ("morning", 0, False),
+        "job_failing/pulse": ("morning", 0, False),
+    }
+    assert len(by_family["job_failing"]) == 2
     # Nothing else reached the top level.
     others = [
         alert for family, found in by_family.items() if family != "sources_unreachable" for alert in found

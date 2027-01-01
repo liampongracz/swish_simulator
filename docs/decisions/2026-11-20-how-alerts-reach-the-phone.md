@@ -65,7 +65,7 @@ can be sent to say so. The design asks for one alert out of all that.
   again, the alert stays open until the phone has been told, and says from when to when nothing
   answered. Then it closes.
 - **What follows from it is not sent.** While nothing can be reached, a missed labeled snapshot, the
-  failing timed pulls and a stopped host are kept at the morning level. A snapshot whose time fell in
+  failing timed pulls, the failing game-day signal and a stopped host are kept at the morning level. A snapshot whose time fell in
   an outage the phone was told about stays there, until the morning message has listed it. The time
   without a network doesn't count towards a host's three hours. At first they started again when the
   network was back, so one bad minute could put off by three hours an alert that was nearly due (after
