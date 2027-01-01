@@ -110,8 +110,9 @@ The parser reads `ops.source_gaps`, the database's copy of the list, and does wh
 - **hollow** or **partial**: the file is read, and none of its statistics is loaded. A tracking, hustle
   or matchup box score of these kinds gives no rows, so the statistics are missing and never zero.
 - **flawed**: the part that is wrong is left out. For a tracking or hustle box score that is any
-  statistic that is zero for every player. For a rotation it is the points. For a summary nothing is
-  left out: the live box score fills in what it lacks.
+  statistic that is zero for every player, and in a tracking one also the shots, the rebound chances
+  or the speed when the players have far less of it between them than in any whole game. For a rotation
+  it is the points. For a summary nothing is left out: the live box score fills in what it lacks.
 
 `ops.game_loads.gaps` keeps what the list said when the game was loaded. A game whose files are all
 read is loaded again when the list says something else, so adding a row to the list, or the daily run
@@ -121,14 +122,32 @@ The table holds the whole list only after a daily run. `swish db seed` leaves it
 rows alone until the next one, so a `swish parse games` run in between loads the games the daily run
 listed by itself as if they weren't listed, and the run after the next daily run puts them right.
 
-**Found, and not fixed here.** About 30 tracking and hustle files have a statistic at zero for every
-player that is very unlikely to have been zero, and are not on the list: the contested, uncontested or
-at-the-rim shot counts in 8 tracking files, and the box-out, screen-assist or deflection counts in about
-20 hustle files, half of them from late November 2026. The audit checks a file's totals for a few
-statistics, and doesn't look at these.
-The parser stores what the files say, so those statistics are zeros until the audit learns to list the
-files. Other statistics are zero for everyone on ordinary nights, charges drawn in nearly half of all
-games, so the parser can't leave a zero out by itself.
+**Found, and fixed on 2027-01-01 (after review).** About 30 tracking and hustle files had a statistic at
+zero for every player that can't have been zero, and were not on the list. The audit checked a file's
+totals for a few statistics only. It now holds what the players of both teams add up to against the
+least any whole game has, for each part of the file that can be missing while the rest is there. The
+7,100 games of 2021-22 to December 2026 gave the numbers, and the gap is wide:
+
+| Part | Fewest in a whole game | Least the audit takes | What the files that fall short have |
+| --- | --- | --- | --- |
+| Contested shots | 38 | 30 | 0 to 4, and 13 and 28 in two games followed for part of the time |
+| Uncontested shots | 54 | 45 | 0 to 2, and 28 and 38 in the same two |
+| Shots defended at the rim | 19 | 12 | 0 or 1, and 6 and 8 in the same two |
+| Rebound chances | 69 | 50 | none fall short yet |
+| Speed, added up | 56 | 30 | none fall short yet |
+| Deflections | 4 | 1 | 0, in one game |
+| Points from screens | 2 | 1 | 0, in 18 games of this season |
+| Box outs | 1 | 1 | 0, in two games |
+| Rebounds by the team after a box out | 1 | 1 | 0, in the same 18 games and the same two |
+
+The 18 hustle files of this season show how the NBA fills one in. The points from screens, the box outs
+at each end and who won the rebound after them come later than the rest, and are zero for everyone until
+then, beside ordinary counts of screens and box outs. Asking again can still bring them, and the watch
+does that before it lists a file.
+
+Other statistics are zero for everyone on ordinary nights, charges drawn in nearly half of all games, so
+neither the audit nor the parser takes a zero in those for a fault. In a file that is listed they are
+left out with the rest that is zero.
 
 ## What is and isn't stored of the tracking, hustle and matchup files
 

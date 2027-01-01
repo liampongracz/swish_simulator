@@ -3,15 +3,20 @@
 import gzip
 import hashlib
 import json
+import multiprocessing
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 from pydantic import SecretStr
 
+from swish.collectors import plans
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
 from swish.collectors.gaps import Gap, Kind
+from swish.collectors.plans import PlannedPull
+from swish.collectors.sources import odds
 from swish.common import (
     EASTERN,
     BackfillStepSettings,
@@ -28,7 +33,7 @@ from swish.common import (
     Settings,
     TimedSettings,
 )
-from tests.helpers import FAKE_KEY, REPO_ROOT, FakeClock
+from tests.helpers import FAKE_KEY, REPO_ROOT, FakeClock, repo_paths
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
 
@@ -690,3 +695,40 @@ class SavedResponses:
         else:
             content = saved(f"nba_stats/{endpoint}_{STATS_GAME}").replace(STATS_GAME.encode(), game.encode())
         return Answer(200, content, {"Content-Type": "application/json"})
+
+
+# Two programs at once. What each does is here and not in a test module, so that a program started afresh
+# can import it.
+
+
+def at_once(work: Callable[[Path, int, int], None], home: Path, programs: int) -> None:
+    """Run ``work`` in several programs at the same time. Each hears its number and how many there are."""
+    start = multiprocessing.get_context("spawn").Process
+    started = [start(target=work, args=(home, number, programs)) for number in range(programs)]
+    for program in started:
+        program.start()
+    for program in started:
+        program.join(60)
+    assert [program.exitcode for program in started] == [0] * programs
+
+
+def plan_some_days(home: Path, number: int, programs: int) -> None:
+    """Write five days' plans of two pulls each. No two programs plan the same day."""
+    paths = repo_paths(home)
+    now = eastern(13, 6)
+    for turn in range(5):
+        day = date(2026, 11, 13) + timedelta(days=number + programs * turn)
+        pulls = [
+            PlannedPull(collector="games", source="nba_stats", endpoint=name, reason="scheduled", due_at=now)
+            for name in ("boxscoretraditionalv3", "gamerotation")
+        ]
+        plans.write_plan(paths, day, pulls, settled=True, now=now)
+
+
+def note_many_credits(home: Path, number: int, programs: int) -> None:
+    """Record 20 counts of the credits, each a little newer and lower than the last."""
+    paths = repo_paths(home)
+    for turn in range(20):
+        used = number + programs * turn
+        counts = {odds.REMAINING: str(20_000 - used), odds.USED: str(used)}
+        odds.note_credits(paths, counts, eastern(13, 9) + timedelta(seconds=used))

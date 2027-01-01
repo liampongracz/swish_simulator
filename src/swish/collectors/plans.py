@@ -10,13 +10,16 @@ log in the database, ops.pulls, is loaded from them and can be rebuilt from them
 
 - **A plan only grows.** Planning a day again keeps every pull it already had, with the same pull ID,
   and adds the ones that are new, such as the files of a game that has finished since.
-- **Pull IDs** are handed out here, from a counter beside the plans, under a lock.
+- **Pull IDs** are handed out here, from a counter beside the plans, under a lock. The counter is on the
+  drive before the plan that uses its IDs is, so a power cut can't make a later plan use them again.
+  When the counter is lost it carries on from the highest ID in any plan or attempts file.
 - **Nothing here decides what belongs in a plan** or where a pull stands. The planner does that.
 """
 
 import fcntl
 import json
 import os
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -27,10 +30,16 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from swish.archive import Pull
 from swish.collectors.errors import CollectorError
-from swish.common import Paths
+from swish.common import Paths, write_whole
 
 PLAN_SUFFIX = ".json"
 ATTEMPTS_SUFFIX = ".attempts.jsonl"
+
+# A pull ID as a plan file or an attempts file has it, found without reading the file as JSON.
+_PULL_ID = re.compile(rb'"pull_id"\s*:\s*(\d+)')
+# When the counter is lost and a plan file is damaged, its highest ID may be lost with it, so this many
+# IDs are passed over. The busiest days have about 700 pulls.
+_IDS_PASSED_OVER = 10_000
 
 
 def _in_utc(value: datetime) -> datetime:
@@ -185,22 +194,38 @@ def read_plan(paths: Paths, day: date) -> DayPlan | None:
 
 
 def _write(paths: Paths, plan: DayPlan) -> None:
-    file = paths.plan_file(plan.day)
-    staged = file.with_name(file.name + ".new")
-    staged.write_text(plan.to_json())
-    staged.replace(file)
+    write_whole(paths.writable(paths.plan_file(plan.day)), plan.to_json(), flushed=True)
 
 
-def _next_pull_id(paths: Paths) -> int:
+def _highest_used(paths: Paths) -> int:
+    """The highest pull ID in any plan or attempts file, for when the counter is lost.
+
+    The files are searched as text, so one that is damaged still gives the IDs it has left. Its own
+    highest may be among what it lost, so then the count goes on well above what was found.
+    """
+    highest, damaged = 0, False
+    for day in days(paths):
+        for file in (paths.plan_file(day), paths.attempts_file(day)):
+            try:
+                found = _PULL_ID.findall(file.read_bytes())
+            except FileNotFoundError:
+                continue
+            highest = max([highest, *map(int, found)])
+        try:
+            read_plan(paths, day)
+        except CollectorError:
+            damaged = True
+    return highest + _IDS_PASSED_OVER if damaged else highest
+
+
+def _next_pull_id(paths: Paths, held: Sequence[PlannedPull]) -> int:
+    """The next pull ID to hand out. ``held`` are the pulls the day's plan already has: the counter is
+    never believed when it is behind them."""
     try:
-        return int(paths.plans_pull_id_file.read_text().strip())
+        counted = int(paths.plans_pull_id_file.read_text().strip())
     except (FileNotFoundError, ValueError):
-        # The counter is lost, so it carries on from the plans themselves.
-        highest = 0
-        for day in days(paths):
-            plan = read_plan(paths, day)
-            highest = max([highest, *(pull.pull_id for pull in plan.pulls)] if plan else [highest])
-        return highest + 1
+        counted = _highest_used(paths) + 1
+    return max([counted, *(pull.pull_id + 1 for pull in held)])
 
 
 def merged(
@@ -236,7 +261,7 @@ def write_plan(
         plan = merged(existing, day, wanted, settled, now)
         if existing is not None and plan == existing:
             return existing
-        next_id = _next_pull_id(paths)
+        next_id = _next_pull_id(paths, plan.pulls)
         pulls: list[PlannedPull] = []
         for pull in plan.pulls:
             if pull.pull_id == 0:
@@ -244,8 +269,9 @@ def write_plan(
                 next_id += 1
             pulls.append(pull)
         plan = plan.model_copy(update={"pulls": tuple(pulls), "written_at": now})
-        # The counter moves first, so an ID is never handed out twice even if the plan is not written.
-        paths.plans_pull_id_file.write_text(f"{next_id}\n")
+        # The counter moves first, and is on the drive before the plan is written, so an ID is never
+        # handed out twice: not when the plan is never written, and not when the power goes.
+        write_whole(paths.writable(paths.plans_pull_id_file), f"{next_id}\n", flushed=True)
         _write(paths, plan)
         return plan
 

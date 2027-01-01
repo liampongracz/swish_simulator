@@ -43,6 +43,7 @@ also comes from the saved game-line responses.
 The key is never here. A request names the settings table that holds it, and the fetcher adds it.
 """
 
+import fcntl
 import json
 import math
 import re
@@ -56,7 +57,7 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Check, Job, Request
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources.schedule import Game
-from swish.common import EASTERN, OddsSettings, Paths
+from swish.common import EASTERN, OddsSettings, Paths, write_whole
 from swish.db import read_seed
 
 HOST = "api.the-odds-api.com"
@@ -69,8 +70,9 @@ GAME_LINES = "odds"
 PROPS = "event_odds"
 BOUGHT_BACK = "historical_odds"
 PAST_PROPS = "historical_event_odds"
-# The two endpoints that sell past snapshots.
+# The two endpoints that sell past snapshots, and the one for each that had them live.
 PAST = frozenset({BOUGHT_BACK, PAST_PROPS})
+LIVE_OF = {BOUGHT_BACK: GAME_LINES, PAST_PROPS: PROPS}
 
 # The group of the three game-line markets in the markets seed file.
 LINES_GROUP = "game_lines"
@@ -155,7 +157,8 @@ def catalog(paths: Paths) -> Catalog:
 
 def check_groups(rules: OddsSettings, known: Catalog) -> None:
     """Refuse a prop group in the settings that the markets seed file doesn't have."""
-    for name in (*rules.props.afternoon, *rules.props.pre_tip, *rules.props.closing):
+    props = rules.props
+    for name in (*props.morning, *props.afternoon, *props.pre_tip, *props.closing):
         if not known.groups.get(name):
             raise CollectorError(
                 f'config/collectors.toml asks for the prop group "{name}", and no market in '
@@ -206,16 +209,21 @@ def read_credits(paths: Paths) -> Credits | None:
 
 
 def note_credits(paths: Paths, headers: Mapping[str, str], at: datetime) -> Credits | None:
-    """Record the credit counts of a response, if it carries them, and return them."""
+    """Record the credit counts of a response, if it carries them, and return them.
+
+    The timed run, the daily run and the backfill can all be calling The Odds API at once. Each records
+    its counts under a lock, and counts older than the ones on record are left out.
+    """
     counts = credits_in(headers, at)
     if counts is None:
         return None
     file = paths.writable(paths.odds_credits_file)
-    staged = file.with_name(file.name + ".new")
-    staged.write_text(
-        json.dumps({"remaining": counts.remaining, "used": counts.used, "at": counts.at.isoformat()}) + "\n"
-    )
-    staged.replace(file)
+    with paths.odds_credits_lock_file.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        held = read_credits(paths)
+        if held is None or counts.at >= held.at:
+            said = {"remaining": counts.remaining, "used": counts.used, "at": counts.at.isoformat()}
+            write_whole(file, json.dumps(said) + "\n")
     return counts
 
 
@@ -503,10 +511,17 @@ def past_listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -
     fetch time. A snapshot taken in the last five minutes before a game's start doesn't count for it:
     by then the books are setting the minute the game really starts, which would move the closing
     snapshot by a minute and buy the same snapshot twice.
+
+    The live collectors' own snapshots of the day count like the ones bought since. Both give a game the
+    same ID.
     """
     found: dict[str, Listed] = {}
     wanted = [game for game in games if game.tip_at is not None]
-    saved = saved_on(paths, SOURCE, BOUGHT_BACK, season, day)
+    saved = [
+        companion
+        for endpoint in (GAME_LINES, BOUGHT_BACK)
+        for companion in saved_on(paths, SOURCE, endpoint, season, day)
+    ]
     newest_first = sorted(
         saved, key=lambda each: (each.slot_at or each.fetched_at, each.file_id), reverse=True
     )
@@ -517,6 +532,10 @@ def past_listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -
         try:
             whole = json.loads(read_content(paths, companion))
         except ValueError:
+            continue
+        if companion.endpoint == GAME_LINES:
+            # A live response is the list of games itself, as it stood when it was fetched.
+            found.update(match(left, whole, companion.fetched_at, _SETTLING))
             continue
         taken_at = _time(whole.get("timestamp")) if isinstance(whole, dict) else None
         if taken_at is not None:

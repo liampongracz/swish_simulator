@@ -3,15 +3,20 @@
 The planner and the fetcher never touch the database. They write plan files and add lines to attempts
 files, and ``load`` turns those into rows in short visits. A row's status is worked out afresh from the
 files each time, so the log can be rebuilt from nothing and always agrees with the plans.
+
+A pull ID belongs to one pull for good. If two pulls ever carry the same one, the log keeps the first,
+and ``load`` says which days hold them by failing, once everything else is loaded. Without that, the
+second pull's status would quietly replace the first's.
 """
 
 import json
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from itertools import batched
 from typing import Any
 
 from swish.collectors import planner, plans, queries
+from swish.collectors.errors import CollectorError
 from swish.collectors.planner import Standing
 from swish.collectors.plans import PlannedPull
 from swish.common import DailySettings, Paths
@@ -19,6 +24,11 @@ from swish.db import transaction, visit
 
 # Rows written in one visit to the database. A visit stays short, so other jobs are never kept waiting.
 BATCH_ROWS = 500
+# How many pulls that share an ID with another are named in the error.
+_NAMED_AT_MOST = 5
+
+# What tells one pull from another that carries the same ID: its source, endpoint, game, reason and due time.
+_Who = tuple[str, str, str | None, str, datetime]
 
 
 def row_of(pull: PlannedPull, standing: Standing) -> tuple[Any, ...]:
@@ -41,23 +51,67 @@ def row_of(pull: PlannedPull, standing: Standing) -> tuple[Any, ...]:
     )
 
 
+def _who(pull: PlannedPull) -> _Who:
+    return (pull.source, pull.endpoint, pull.game_id, pull.reason, pull.due_at.astimezone(UTC))
+
+
 def load(paths: Paths, rules: DailySettings, now: datetime, days: Iterable[date] | None = None) -> int:
     """Bring the pull log up to date for the given days, or for every day with a plan.
 
-    Returns the number of pulls written. Safe to run at any time and as often as you like.
+    Returns the number of pulls written. Safe to run at any time and as often as you like. Raises
+    CollectorError, after loading the rest, when a pull carries the ID of another one.
     """
-    rows: list[tuple[Any, ...]] = []
+    rows: dict[int, tuple[Any, ...]] = {}
+    planned: dict[int, tuple[date, PlannedPull]] = {}
+    clashes: list[str] = []
     for day in sorted(set(days)) if days is not None else plans.days(paths):
         plan = plans.read_plan(paths, day)
         if plan is None:
             continue
         standings = planner.standings(paths, plan, rules, now)
-        rows.extend(row_of(pull, standings[pull.key]) for pull in plan.pulls if pull.pull_id)
+        for pull in plan.pulls:
+            if not pull.pull_id:
+                continue
+            if pull.pull_id in rows:
+                first_day, first = planned[pull.pull_id]
+                clashes.append(
+                    f"pull {pull.pull_id} is {first.endpoint} in the plan of {first_day} and "
+                    f"{pull.endpoint} in the plan of {day}"
+                )
+                continue
+            rows[pull.pull_id] = row_of(pull, standings[pull.key])
+            planned[pull.pull_id] = (day, pull)
+    written = 0
     for batch in batched(rows, BATCH_ROWS):
-        values = [value for row in batch for value in row]
         with visit(paths) as db, transaction(db):
-            db.execute(queries.upsert_pulls(len(batch)), values)
-    return len(rows)
+            held = {
+                pull_id: (source, endpoint, game_id, reason, due_at.astimezone(UTC))
+                for pull_id, source, endpoint, game_id, reason, due_at in db.execute(
+                    queries.pulls_held(len(batch)), list(batch)
+                ).fetchall()
+            }
+            kept = []
+            for pull_id in batch:
+                day, pull = planned[pull_id]
+                if held.get(pull_id, _who(pull)) != _who(pull):
+                    clashes.append(
+                        f"pull {pull_id} is {held[pull_id][1]}, due {held[pull_id][4]:%Y-%m-%d %H:%M} UTC, "
+                        f"in the pull log and {pull.endpoint} in the plan of {day}"
+                    )
+                    continue
+                kept.append(rows[pull_id])
+            if kept:
+                db.execute(queries.upsert_pulls(len(kept)), [value for row in kept for value in row])
+            written += len(kept)
+    if clashes:
+        more = len(clashes) - _NAMED_AT_MOST
+        raise CollectorError(
+            "Two pulls carry the same pull ID, so the later one of each pair isn't in the pull log: "
+            + "; ".join(clashes[:_NAMED_AT_MOST])
+            + (f"; and {more} more" if more > 0 else "")
+            + ". Everything else is loaded."
+        )
+    return written
 
 
 def _mark(paths: Paths, day: date) -> list[int]:

@@ -14,6 +14,10 @@ holds each against the box score and against what a whole game has. It finds:
 - **a tracking, hustle or matchup box score that measured only part of the game**: a team total under
   the least that any whole game of 2021-22 to 2025-26 has, with room to spare. The NBA answers with
   every player listed and little or nothing measured when its cameras or charting stopped;
+- **a tracking or hustle box score with a part that wasn't measured**, such as no contested shots at all
+  beside a whole game's touches. What the players of both teams add up to is held against the least a
+  whole game has. The NBA also fills in a hustle box score in two goes: the points from screens and who
+  won the rebound of a box out come last, and until then they are zero for everyone;
 - **a row of the list of known gaps that no longer holds**: a file listed as unavailable that the
   archive now has, or one listed with something wrong that the audit finds nothing wrong with;
 - **a file the archive doesn't hold at all**, which the list doesn't say the NBA lacks.
@@ -57,6 +61,33 @@ LEAST_TRACKED = {"distance": 12.0, "touches": 250, "passes": 150}
 _UNITS = {"distance": "miles", "touches": "touches", "passes": "passes"}
 LEAST_MATCHUP_MINUTES = 60
 LEAST_CONTESTED_SHOTS = 15
+# The least all of a game's players have between them in a whole game, for the parts of a file that can be
+# missing while the rest is there. Every whole game of the 7,100 from 2021-22 to December 2026 has more:
+# the lowest have 38 contested, 54 uncontested and 19 defended at the rim, 69 chances at a rebound, and
+# speeds that add up to 56. The ones with less have next to none, and nothing falls in between but two
+# games whose shots were followed for part of the time. ``box_scores`` in the parsers has the same
+# numbers, and leaves out what falls short of them.
+LEAST_TRACKED_BY_PLAYERS = {
+    "contestedFieldGoalsAttempted": 30,
+    "uncontestedFieldGoalsAttempted": 45,
+    "defendedAtRimFieldGoalsAttempted": 12,
+    "reboundChancesTotal": 50,
+    "speed": 30,
+}
+# The hustle statistics that are never zero for both teams in a whole game. The others can be: in those
+# 7,100 games nobody drew a charge in 3,400, nobody boxed out on offense in 870, and the loose balls of
+# one end, the defensive box outs and the rebounds by the player who boxed out are each zero in some too,
+# as the secondary assists and the free throw assists are in the tracking box score. Two of the games have
+# no box out of any kind, and are taken as not charted.
+LEAST_CHARTED_BY_PLAYERS = {
+    "contestedShots2pt": 1,
+    "contestedShots3pt": 1,
+    "deflections": 1,
+    "screenAssists": 1,
+    "screenAssistPoints": 1,
+    "boxOuts": 1,
+    "boxOutPlayerTeamRebounds": 1,
+}
 # The box score's totals that must be the sum of its players'.
 _ADDED_UP = (
     "points",
@@ -256,6 +287,16 @@ def _summary_problem(official: _Official, content: bytes) -> str | None:
     return "; ".join(found) or None
 
 
+def _not_measured(box: dict[str, Any], least: dict[str, int]) -> str | None:
+    """The statistics that the players of both teams have too little of between them for a whole game."""
+    short = []
+    for stat, floor in least.items():
+        total = sum(player["statistics"].get(stat) or 0 for side in _SIDES for player in box[side]["players"])
+        if total < floor:
+            short.append(f"{_number(total)} {stat} (a whole game has at least {floor})")
+    return f"the players of both teams add up to {', '.join(short)}" if short else None
+
+
 def _tracking_problem(content: bytes) -> str | None:
     box = _part(content, "boxScorePlayerTrack")
     totals = [box[side]["statistics"] for side in _SIDES]
@@ -264,8 +305,9 @@ def _tracking_problem(content: bytes) -> str | None:
     low = [
         stat for stat, least in LEAST_TRACKED.items() if any((team.get(stat) or 0) < least for team in totals)
     ]
+    by_players = _not_measured(box, LEAST_TRACKED_BY_PLAYERS)
     if not low:
-        return None
+        return by_players
     teams = "; ".join(
         f"the {name} team has " + ", ".join(f"{_number(team.get(stat) or 0)} {_UNITS[stat]}" for stat in low)
         for name, team in zip(_SIDE_NAMES, totals, strict=True)
@@ -274,7 +316,8 @@ def _tracking_problem(content: bytes) -> str | None:
     whole = f"{teams}, where a whole game has at least {least}"
     if len(low) == len(LEAST_TRACKED):
         return f"it was measured {_PART_OF_THE_GAME} at most: {whole}"
-    return f"{' and '.join(_UNITS[stat] for stat in low)} {'is' if len(low) == 1 else 'are'} short: {whole}"
+    words = f"{' and '.join(_UNITS[stat] for stat in low)} {'is' if len(low) == 1 else 'are'} short: {whole}"
+    return f"{words}; {by_players}" if by_players is not None else words
 
 
 def _hustle_problem(content: bytes) -> str | None:
@@ -284,7 +327,7 @@ def _hustle_problem(content: bytes) -> str | None:
         return f"{_NOTHING}hustle statistic is zero"
     shots = [int(team.get("contestedShots") or 0) for team in totals]
     if min(shots) >= LEAST_CONTESTED_SHOTS:
-        return None
+        return _not_measured(box, LEAST_CHARTED_BY_PLAYERS)
     teams = "; ".join(
         f"the {name} team has {count} contested shots" for name, count in zip(_SIDE_NAMES, shots, strict=True)
     )

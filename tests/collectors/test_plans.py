@@ -7,7 +7,8 @@ import pytest
 
 from swish.collectors import CollectorError, plans
 from swish.collectors.plans import Attempt, PlannedPull
-from swish.common import Environment, WrongEnvironmentError
+from swish.common import Environment, WrongEnvironmentError, write_whole
+from tests.collectors.helpers import at_once, plan_some_days
 from tests.helpers import make_paths, repo_paths
 
 DAY = date(2026, 11, 13)
@@ -75,6 +76,53 @@ def test_pull_ids_run_on_across_days_and_survive_a_lost_counter(home: Path) -> N
     next_day = plans.write_plan(paths, DAY + timedelta(days=1), [pull("playbyplayv3")], settled=True, now=NOW)
     assert [each.pull_id for each in next_day.pulls] == [3]
     assert paths.plans_pull_id_file.read_text() == "4\n"
+
+
+def test_a_lost_counter_carries_on_past_a_damaged_plan(home: Path) -> None:
+    paths = repo_paths(home)
+    plans.write_plan(paths, DAY, [pull(), pull("gamerotation")], settled=True, now=NOW)
+    later = DAY + timedelta(days=1)
+    plans.write_plan(paths, later, [pull("playbyplayv3")], settled=True, now=NOW)
+    plans.record_attempt(paths, later, Attempt(pull_id=7, at=NOW, result="failed"))
+    # The counter was cut to nothing by a power cut, and so was most of a past day's plan.
+    paths.plans_pull_id_file.write_text("")
+    damaged = paths.plan_file(DAY).read_text()
+    paths.plan_file(DAY).write_text(damaged[: damaged.index("gamerotation")])
+
+    next_day = plans.write_plan(paths, later + timedelta(days=1), [pull()], settled=True, now=NOW)
+    # Above every ID that can still be read, the attempts' too, and above any the damaged plan lost.
+    assert [each.pull_id for each in next_day.pulls] == [10_008]
+
+
+def test_a_counter_that_fell_behind_never_gives_the_days_own_pulls_ids_again(home: Path) -> None:
+    paths = repo_paths(home)
+    plans.write_plan(paths, DAY, [pull(), pull("gamerotation")], settled=True, now=NOW)
+    paths.plans_pull_id_file.write_text("1\n")
+    plan = plans.write_plan(paths, DAY, [pull("playbyplayv3")], settled=True, now=NOW)
+    assert [each.pull_id for each in plan.pulls] == [1, 2, 3]
+
+
+def test_the_counter_is_on_the_drive_before_the_plan_that_uses_its_ids(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    written: list[tuple[str, bool]] = []
+
+    def note(file: Path, text: str, *, flushed: bool = False) -> None:
+        written.append((file.name, flushed))
+        write_whole(file, text, flushed=flushed)
+
+    monkeypatch.setattr(plans, "write_whole", note)
+    plans.write_plan(paths, DAY, [pull()], settled=True, now=NOW)
+    assert written == [("_next_pull_id", True), ("2026-11-13.json", True)]
+
+
+def test_two_programs_that_plan_at_once_never_hand_out_the_same_id(home: Path) -> None:
+    at_once(plan_some_days, home, 2)
+    paths = repo_paths(home)
+    found = [plans.read_plan(paths, day) for day in plans.days(paths)]
+    ids = [each.pull_id for plan in found if plan is not None for each in plan.pulls]
+    assert len(found) == 10 and sorted(ids) == list(range(1, 21))
 
 
 def test_a_day_marked_complete_opens_again_when_it_gets_another_pull(home: Path) -> None:

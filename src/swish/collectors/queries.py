@@ -23,6 +23,18 @@ def upsert_pulls(rows: int) -> str:
     return _UPSERT_PULLS.format(rows=", ".join([_ONE_PULL] * rows))
 
 
+_PULLS_HELD = """
+    SELECT pull_id, source, endpoint, game_id, reason, due_at
+    FROM ops.pulls
+    WHERE pull_id IN ({ids})
+"""
+
+
+def pulls_held(ids: int) -> str:
+    """Which pull each of ``ids`` pull IDs already belongs to in the pull log."""
+    return _PULLS_HELD.format(ids=", ".join("?" * ids))
+
+
 COUNT_PULLS_BY_STATUS = "SELECT status, count(*) FROM ops.pulls GROUP BY status ORDER BY status"
 
 # The whole pull log, for comparing a rebuilt one with the one before it.

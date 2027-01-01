@@ -438,8 +438,8 @@ def _stats(
     kind = gaps.get(gap_key(read.file.source, read.file.endpoint))
     if kind in _NOT_MEASURED:
         return
-    # In a flawed file, a statistic that is zero for every player is the part that wasn't measured.
-    left_out = read.value.always_zero() if kind == FLAWED else set()
+    # In a flawed file, a statistic that is zero for every player, or far too low, wasn't measured.
+    left_out = read.value.not_measured() if kind == FLAWED else set()
     stamp = _stamp(read.file, version, now)
     for player_id, statistics in sorted(read.value.players.items()):
         if player_id not in played:

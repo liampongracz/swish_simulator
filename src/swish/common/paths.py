@@ -443,6 +443,12 @@ class Paths:
         return self.state / "odds_credits.json"
 
     @property
+    def odds_credits_lock_file(self) -> Path:
+        """The file a program locks while it records the credits, so an older count never replaces a
+        newer one."""
+        return self.state / "odds_credits.lock"
+
+    @property
     def parse_failures_file(self) -> Path:
         """The files fetched lately that a parser couldn't read, as the parsers last counted them."""
         return self.state / "parse_failures.json"

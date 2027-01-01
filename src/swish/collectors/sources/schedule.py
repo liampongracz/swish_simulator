@@ -4,11 +4,14 @@ Every other collector asks the schedule which games exist. The current season co
 schedule file, which sits beside the live feed. A past season comes from stats.nba.com, which takes the
 season as a parameter. Both answer in the same shape and are filed under the same endpoint name.
 
-A schedule is saved only when it has changed since the last pull that day, and only if it lists at least
-as many games as the last saved copy.
+A schedule is saved only when it has changed since the last pull that day, and only if it still lists
+every game the last saved copy has as finished, and nearly as many games in all. A few fewer is normal: a
+playoff series that ends early drops the games it no longer needs, and a cancelled game goes.
 
 This module also reads a saved schedule, as far as the collectors need: which games to pull. The full
-parse into tables belongs to the parsers.
+parse into tables belongs to the parsers. Both read a tip time and a postponed game the same way: a game
+whose time isn't set is listed at midnight Eastern or as TBD, and has no tip time here. A postponed game
+has none either, whatever time it is still listed at, so nothing is planned for it until it has a new one.
 """
 
 import json
@@ -25,7 +28,7 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Check, Job
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import nba
-from swish.common import Paths
+from swish.common import EASTERN, Paths
 
 ENDPOINT = "scheduleleaguev2"
 # The name a plan file gives this collector.
@@ -36,6 +39,14 @@ COLLECTOR = "schedule"
 KINDS = {"2": "regular season", "4": "playoffs", "5": "play-in", "6": "NBA Cup final"}
 IN_PROGRESS = 2
 FINISHED = 3
+
+# A new copy that lists under this share of the games the last one does was cut short. A whole playoffs
+# of series that end early drops 45 of the 1,300 games a season lists, under 4% of them.
+_LEAST_LISTED = 0.9
+
+# What the schedule writes in place of a tip time: for a game whose time isn't set, and for one that is off.
+_TIME_NOT_SET = "TBD"
+_OFF = frozenset({"PPD", "POSTPONED"})
 
 _SEASON = re.compile(r"\d{4}-\d{2}")
 _GAME_ID = re.compile(r"00\d{8}")
@@ -52,19 +63,22 @@ class Game:
     away: str
     home: str
     status: int
+    # None for a game whose time isn't set, and for one that is postponed.
     tip_at: datetime | None = None
     # The teams' names without their cities, such as Knicks and 76ers. Other sources name a team in
     # full, and its name ends with this.
     away_name: str = ""
     home_name: str = ""
+    # The game is off, and has no new date yet.
+    postponed: bool = False
 
     @property
     def finished(self) -> bool:
-        return self.status == FINISHED
+        return self.status == FINISHED and not self.postponed
 
     @property
     def in_progress(self) -> bool:
-        return self.status == IN_PROGRESS
+        return self.status == IN_PROGRESS and not self.postponed
 
     @property
     def kind(self) -> str:
@@ -94,6 +108,28 @@ def _time(text: Any) -> datetime | None:
         return None
 
 
+def _words(entry: Any) -> str:
+    return str(entry.get("gameStatusText") or "").strip().upper()
+
+
+def _postponed(entry: Any) -> bool:
+    return entry.get("postponedStatus") == "Y" or _words(entry) in _OFF
+
+
+def _tip(entry: Any) -> datetime | None:
+    """When a listed game tips off, or None when it has no time: not set yet, or postponed."""
+    if _postponed(entry) or _words(entry) == _TIME_NOT_SET:
+        return None
+    # The Eastern time is written with a Z too, so it is only good for the hour and minute it shows.
+    shown, tip_at = _time(entry.get("gameDateTimeEst")), _time(entry.get("gameDateTimeUTC"))
+    if tip_at is None:
+        return None
+    for each in (shown, tip_at.astimezone(EASTERN)):
+        if each is not None and (each.hour, each.minute) == (0, 0):
+            return None
+    return tip_at
+
+
 def read(content: bytes) -> Schedule:
     """Read a schedule file. Raises ValueError, with the reason, when it isn't one."""
     try:
@@ -108,9 +144,10 @@ def read(content: bytes) -> Schedule:
                 away=str(entry["awayTeam"]["teamTricode"] or ""),
                 home=str(entry["homeTeam"]["teamTricode"] or ""),
                 status=int(entry["gameStatus"]),
-                tip_at=_time(entry.get("gameDateTimeUTC")),
+                tip_at=_tip(entry),
                 away_name=str(entry["awayTeam"].get("teamName") or ""),
                 home_name=str(entry["homeTeam"].get("teamName") or ""),
+                postponed=_postponed(entry),
             )
             for entry in entries
             if _GAME_ID.fullmatch(str(entry["gameId"])) and str(entry["gameId"])[2] in KINDS
@@ -179,9 +216,19 @@ def _check(paths: Paths, wanted: str | None) -> Check:
         if not schedule.games:
             return "it lists no games"
         last = load(paths, schedule.season)
-        if last is not None and schedule.listed < last.listed:
+        if last is None:
+            return None
+        if schedule.listed < _LEAST_LISTED * last.listed:
             return (
-                f"it lists {schedule.listed:,} games, fewer than the {last.listed:,} in the last saved copy"
+                f"it lists {schedule.listed:,} games, far fewer than the {last.listed:,} in the last saved "
+                "copy"
+            )
+        listed = {game.game_id for game in schedule.games}
+        gone = [game.game_id for game in last.games if game.finished and game.game_id not in listed]
+        if gone:
+            return (
+                f"it no longer lists {len(gone):,} of the finished games in the last saved copy, such as "
+                f"{gone[0]}"
             )
         return None
 

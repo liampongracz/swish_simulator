@@ -2,6 +2,7 @@
 counted."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -224,10 +225,11 @@ def test_a_game_the_books_never_listed_has_no_closing_line_and_no_props(
     first, second = friday_games(home)
     transport.odds.unlisted = {first, second}
     report = buy(home, transport, time, LINES, CLOSING)
-    lines, props = report.bought
-    # Priced, the day had a closing snapshot. Bought, it has none, because no game was ever listed.
+    # Priced, the day had a closing snapshot and props. Bought, it has neither, because no game was ever
+    # listed, and the props step finds nothing to buy.
+    (lines,) = report.bought
     assert lines.results == {Where.SAVED: GRID} and lines.work.unlisted == 2
-    assert props.results == {} and props.work.unlisted == 2 and props.work.asks == ()
+    assert report.ended is None and report.waiting == []
     assert asked(transport, "historical_event_odds") == []
 
     after = buy(home, transport, time, LINES, CLOSING, dry_run=True)
@@ -241,7 +243,11 @@ def test_props_are_bought_one_game_at_a_time_once_the_days_game_lines_are_in(
     home: Path, transport: SavedResponses, time: FakeClock
 ) -> None:
     early = buy(home, transport, time, CLOSING)
-    assert transport.requests == [] and early.bought[0].work.needs_lines and early.charged == 0
+    assert transport.requests == [] and early.bought == [] and early.charged == 0
+    assert [work.day for work in early.waiting] == [FRIDAY] and early.waiting[0].needs_lines
+    # The price of such a day is shown, with the word that it can't be bought yet.
+    priced = buy(home, transport, time, LINES, CLOSING, dry_run=True).survey
+    assert [(work.needs_lines, len(work.to_buy)) for work in priced] == [(False, FRIDAY_LINES), (True, 2)]
 
     transport.odds.not_posted = {"player_triple_double", "player_blocks_alternate"}
     report = buy(home, transport, time, LINES, CLOSING, DAYTIME, ALTERNATE)
@@ -365,7 +371,7 @@ def test_it_stops_before_a_step_or_a_day_that_would_leave_too_few_credits(
     assert report.ended_at is not None and report.ended_at.step.number == CLOSING
 
     # Two days of game lines: the step is covered when it starts, and the second day no longer is
-    # once another program has spent from the same credits.
+    # once another program has spent from the same credits. The day's first answer says so.
     backfill = ODDS.backfill.model_copy(update={"keep_credits": left - 2 * FRIDAY_LINES * 30})
     tight = ODDS.model_copy(update={"backfill": backfill})
     spent: list[int] = []
@@ -383,12 +389,99 @@ def test_it_stops_before_a_step_or_a_day_that_would_leave_too_few_credits(
         steps=odds_backfill.steps_of(tight)[:1], first=date(2026, 11, 11), last=THURSDAY,
         on_day=spend_elsewhere,
     )  # fmt: skip
-    assert report.ended is None and len(report.bought) == 2
+    assert report.ended is Ended.DAY_NOT_COVERED and report.partway
+    assert [bought.work.day for bought in report.bought] == [date(2026, 11, 11), THURSDAY]
+    assert transport.odds.remaining >= left - 2 * FRIDAY_LINES * 30
     more = odds_backfill.run(
         paths, tight, DAILY, fetcher(home, transport, time), time, [loaded],
         steps=odds_backfill.steps_of(tight)[:1], first=date(2026, 11, 9), last=date(2026, 11, 10),
     )  # fmt: skip
     assert more.ended in (Ended.STEP_NOT_COVERED, Ended.DAY_NOT_COVERED) and more.bought == []
+
+
+def test_the_second_round_of_a_day_and_every_call_are_held_against_the_credits(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    keep = 20_000 - FRIDAY_LINES * 30
+    backfill = ODDS.backfill.model_copy(update={"keep_credits": keep})
+    tight = ODDS.model_copy(update={"backfill": backfill})
+    # Before its first call a copy knows nothing of the credits. Just enough remain for the day.
+    report = buy(home, transport, time, LINES, rules=tight)
+    assert report.ended is None and report.bought[0].results == {Where.SAVED: FRIDAY_LINES}
+    assert transport.odds.remaining == keep
+
+    # A live snapshot spends 3 credits as Thursday begins, which nobody allowed for. The first answer
+    # says what remains, and the day goes on until the next call could cut into what is kept.
+    repo_paths(home).odds_credits_file.unlink()
+    transport.odds.remaining = keep + 5 * 30 - 3
+    report = buy(home, transport, time, LINES, rules=tight, first=THURSDAY, last=THURSDAY)
+    assert (report.ended, report.partway) == (Ended.DAY_NOT_COVERED, True)
+    assert report.bought[0].results == {Where.SAVED: 4} and transport.odds.remaining == keep + 27
+    assert len(transport.requests) == 4
+
+    # With the grid in, the day is short of its closing line alone, and that isn't covered either.
+    transport.odds.remaining = 20_000
+    assert buy(home, transport, time, LINES, first=THURSDAY, last=THURSDAY).ended is None
+    closing = saved(home, "historical_odds", THURSDAY)[-1]
+    (repo_paths(home).archive / closing.path).unlink()
+    transport.odds.remaining = keep + 29
+    odds.note_credits(
+        repo_paths(home), {"x-requests-remaining": str(keep + 29), "x-requests-used": "0"}, time.now()
+    )
+    report = buy(home, transport, time, LINES, rules=tight, first=THURSDAY, last=THURSDAY)
+    assert report.ended is Ended.STEP_NOT_COVERED and transport.requests == []
+
+
+def test_a_round_that_is_not_covered_ends_the_run_with_the_first_round_kept(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    keep = 20_000 - FRIDAY_LINES * 30
+    tight = ODDS.model_copy(update={"backfill": ODDS.backfill.model_copy(update={"keep_credits": keep})})
+    odds.note_credits(repo_paths(home), {"x-requests-remaining": "20000", "x-requests-used": "0"}, time.now())
+    real = transport.odds.get
+
+    def one_credit_goes_elsewhere(request: Request, schedule: bytes) -> Answer:
+        answer = real(request, schedule)
+        if len(asked(transport, "historical_odds")) == GRID:
+            # As the last of the grid is answered, a live call has been charged.
+            transport.odds.remaining -= 1
+            answer = Answer(200, answer.content, credit_headers(30, transport.odds.remaining))
+        return answer
+
+    transport.odds.get = one_credit_goes_elsewhere  # type: ignore[method-assign]
+    report = buy(home, transport, time, LINES, rules=tight)
+    assert (report.ended, report.partway) == (Ended.DAY_NOT_COVERED, True)
+    assert report.bought[0].results == {Where.SAVED: GRID} and len(transport.requests) == GRID
+
+
+def test_each_step_is_priced_from_what_the_steps_before_it_bought(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    buy(home, transport, time, dry_run=True)
+    first, second = friday_games(home)
+    transport.odds.unlisted = {first}
+    # Priced beforehand, the day has props for both games. Its lines show the books never listed one,
+    # so the props step costs half as much, and is covered.
+    keep = 20_000 - FRIDAY_LINES * 30 - 170
+    tight = ODDS.model_copy(update={"backfill": ODDS.backfill.model_copy(update={"keep_credits": keep})})
+    report = buy(home, transport, time, LINES, CLOSING, rules=tight)
+    assert report.ended is None
+    assert [dict(each.results) for each in report.bought] == [
+        {Where.SAVED: FRIDAY_LINES},
+        {Where.SAVED: 1},
+    ]
+    assert {file.game_id for file in saved(home, "historical_event_odds")} == {second}
+
+
+def test_a_group_no_market_belongs_to_is_refused_in_any_snapshot_of_a_step(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    *rest, morning = ODDS.backfill.steps
+    wrong = morning.model_copy(update={"morning": ["props_standrad"]})
+    backfill = ODDS.backfill.model_copy(update={"steps": [*rest, wrong]})
+    with pytest.raises(SwishError, match='the prop group "props_standrad"'):
+        buy(home, transport, time, rules=ODDS.model_copy(update={"backfill": backfill}))
+    assert transport.requests == []
 
 
 def test_a_step_that_needs_credits_left_over_is_held_back_when_fewer_remain(
@@ -412,7 +505,109 @@ def test_a_step_that_needs_credits_left_over_is_held_back_when_fewer_remain(
 # Which days.
 
 
-def test_a_day_the_live_collectors_had_and_a_day_that_is_not_over_are_left_alone(
+def collect_live(home: Path, transport: SavedResponses, *slots: datetime, rules: OddsSettings = ODDS) -> None:
+    """Save Friday's live pulls that are due at some of its snapshots, as the timed run does, with what
+    its plan then holds."""
+    paths = repo_paths(home)
+    schedules = schedule.load_all(paths)
+    for slot in slots:
+        at = FakeClock(slot)
+        plan = planner.plan_day(paths, FRIDAY, schedules, DAILY, at.now(), timed=TIMED, odds_rules=rules)
+        fetch = fetcher(home, transport, at)
+        playing = [game for each in schedules for game in each.games if game.day == FRIDAY]
+        due = [pull for pull in plan.pulls if pull.source == odds.SOURCE and pull.slot_at == slot]
+        for pull in sorted(due, key=lambda pull: pull.endpoint, reverse=True):
+            known = odds.listings(paths, "2026-27", FRIDAY, playing).get(pull.game_id or "")
+            job = odds.job_for_pull(pull, known.event_id if known is not None else None)
+            assert fetch.run([job])[0].done
+
+
+def test_on_a_day_the_live_collectors_had_only_what_is_missing_is_bought(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    buy(home, transport, time, dry_run=True)
+    # Live began in the evening: the two snapshots of 6:30 and 6:45 PM with the pre-tip props, the tip,
+    # and the closing line with its props.
+    evening = (TIP - timedelta(minutes=30), TIP - timedelta(minutes=15), TIP, START - timedelta(minutes=1))
+    collect_live(home, transport, *evening)
+    assert len(saved(home, "odds")) == 4 and len(saved(home, "event_odds")) == 4
+
+    report = buy(home, transport, time, dry_run=True)
+    assert report.left_to_live == []
+    stands = {
+        step: odds_backfill.totals(work for work in report.survey if work.step.number == step)[0]
+        for step in range(1, 6)
+    }
+    assert stands == {
+        LINES: {Where.SAVED: 4, Where.TO_BUY: FRIDAY_LINES - 4},
+        CLOSING: {Where.SAVED: 2},
+        # The afternoon props were before live began, and the pre-tip ones were saved.
+        DAYTIME: {Where.SAVED: 2, Where.TO_BUY: 2},
+        ALTERNATE: {Where.TO_BUY: 2},
+        MORNING: {Where.TO_BUY: 2},
+    }
+    # What the live pulls were charged says nothing of what a past snapshot costs.
+    assert odds_backfill.totals(report.survey)[2:] == (0, 0)
+    # The evening's snapshots say what the books had of each game, so props can be bought at once.
+    assert not any(work.needs_lines for work in report.survey)
+
+    bought = buy(home, transport, time, DAYTIME, ALTERNATE)
+    assert [dict(each.results) for each in bought.bought] == [{Where.SAVED: 2}, {Where.SAVED: 2}]
+    assert {request.params["date"] for request in transport.requests} == {
+        stamp(eastern(13, 17, 15)),
+        stamp(START - timedelta(minutes=1)),
+    }
+    lines = buy(home, transport, time, LINES)
+    assert lines.bought[0].results == {Where.SAVED: FRIDAY_LINES - 4}
+    assert all(stamp(slot) not in {each.params["date"] for each in transport.requests} for slot in evening)
+    assert buy(home, transport, time, LINES, CLOSING, DAYTIME, ALTERNATE).bought == []
+
+
+def test_a_live_day_that_ended_before_its_last_snapshots_needs_its_game_lines_first(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    buy(home, transport, time, dry_run=True)
+    # The laptop was shut from noon, so nobody knows what the books said of the games in the evening.
+    collect_live(home, transport, eastern(13, 11, 45), eastern(13, 12))
+    report = buy(home, transport, time, CLOSING)
+    assert [work.day for work in report.waiting] == [FRIDAY] and transport.requests == []
+    report = buy(home, transport, time, LINES, CLOSING)
+    assert report.waiting == [] and [dict(each.results) for each in report.bought] == [
+        {Where.SAVED: FRIDAY_LINES - 2},
+        {Where.SAVED: 2},
+    ]
+
+
+def test_a_day_from_before_the_snapshots_moved_does_not_need_its_game_lines_again(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    buy(home, transport, time, dry_run=True)
+    # Until November 30 the pre-tip snapshot was 30 minutes before the tip, and a run was priced at its
+    # cutoff. This day has those and no others.
+    before = ODDS.model_copy(update={"pre_tip_minutes": 30, "priced_after_minutes": 0})
+    collect_live(
+        home, transport, eastern(13, 17), TIP - timedelta(minutes=30), START - timedelta(minutes=1),
+        rules=before,
+    )  # fmt: skip
+    report = buy(home, transport, time, CLOSING, DAYTIME, dry_run=True)
+    closing, daytime = report.survey
+    assert not closing.needs_lines and [ask.where for ask in closing.asks] == [Where.SAVED] * 2
+    # Props at the new times were never pulled, so those are still to buy.
+    assert not daytime.needs_lines and len(daytime.to_buy) == 4
+
+
+def test_the_order_of_the_markets_does_not_make_an_ask_another_one(
+    home: Path, transport: SavedResponses, time: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buy(home, transport, time, LINES, CLOSING)
+    real = odds.catalog(repo_paths(home))
+    turned = replace(real, groups={name: markets[::-1] for name, markets in real.groups.items()})
+    monkeypatch.setattr(odds, "catalog", lambda paths: turned)
+    again = buy(home, transport, time, LINES, CLOSING)
+    assert again.bought == [] and again.waiting == [] and transport.requests == []
+
+
+def test_a_day_the_daily_run_may_still_mend_and_a_day_that_is_not_over_are_left_alone(
     home: Path, transport: SavedResponses
 ) -> None:
     saturday = FakeClock(eastern(14, 10))
@@ -430,6 +625,9 @@ def test_a_day_the_live_collectors_had_and_a_day_that_is_not_over_are_left_alone
         FRIDAY,
     }
     assert saved(home, "historical_odds", FRIDAY) == [] and saved(home, "historical_odds", THURSDAY)
+    # A day later the daily run has had its turn at what Friday missed, and the rest is the backfill's.
+    after = buy(home, transport, FakeClock(eastern(15, 10)), LINES, dry_run=True)
+    assert after.left_to_live == [] and len(after.survey[0].to_buy) == FRIDAY_LINES
 
 
 # The command.
