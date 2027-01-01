@@ -8,7 +8,8 @@ import os
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
@@ -18,6 +19,7 @@ import typer
 from swish.archive import Archive, PendingError, load_pending
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Result, Retry, Transport, WebTransport
+from swish.collectors.long_runs import DeployWaitingError, ends_for_a_deploy
 from swish.collectors.plans import PlannedPull
 from swish.common import (
     EASTERN,
@@ -77,6 +79,39 @@ def keep_awake() -> "subprocess.Popen[bytes] | None":
     return subprocess.Popen([tool, "-i", "-s", "-w", str(os.getpid())])
 
 
+_AWAKE_LINE = "The Mac is kept awake while this runs, as long as its lid stays open."
+
+
+@contextmanager
+def _awake(wanted: bool = True) -> Iterator[bool]:
+    """Keep the Mac awake until the block ends, however it ends. Yields whether it is."""
+    process = keep_awake() if wanted else None
+    try:
+        yield process is not None
+    finally:
+        if process is not None:
+            process.terminate()
+
+
+@contextmanager
+def _stoppable(paths: Paths, done: str) -> Iterator[None]:
+    """Around a run that can take hours: Ctrl-C and a waiting deploy end it with a line that says so, once
+    what it saved is listed. ``done`` is what the run did with its files, such as bought."""
+    try:
+        yield
+    except KeyboardInterrupt:
+        _load_manifest(paths)
+        typer.echo(f"Stopped. What was {done} is saved. Run the same command again to carry on.")
+        raise typer.Exit(130) from None
+    except DeployWaitingError as waiting:
+        _load_manifest(paths)
+        typer.echo(
+            f"{waiting} What was {done} is saved. Run the same command again after the deploy to carry on.",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+
+
 @dataclass(frozen=True)
 class _Pace:
     """How fast one run calls the hosts. Only that run is paced so, not the other programs."""
@@ -108,11 +143,16 @@ def _own_gap(settings: Settings, name: str, gap: float | None) -> _Pace:
     return _Pace(settings.model_copy(update={"collectors": collectors}), {name: (gap, gap)})
 
 
-def _fetcher(runtime: Runtime, clock: Clock | None = None, pace: _Pace | None = None) -> Fetcher:
+def _fetcher(
+    runtime: Runtime,
+    clock: Clock | None = None,
+    pace: _Pace | None = None,
+    past_stops: Mapping[str, datetime] | None = None,
+) -> Fetcher:
     clock = clock or new_clock()
     pace = pace or _Pace(runtime.settings)
     archive = Archive(runtime.paths, clock, written_by=runtime.checkout.commit)
-    return Fetcher(runtime.paths, pace.settings, archive, new_transport(), clock, pace.own)
+    return Fetcher(runtime.paths, pace.settings, archive, new_transport(), clock, pace.own, past_stops)
 
 
 def _load_manifest(paths: Paths) -> None:
@@ -237,7 +277,8 @@ def _day(value: str, option: str) -> date:
 # A run that keeps going asks a host again this long after it blocked the run. While the host is still
 # blocked, each try waits the next time in the list, and the last one is kept. A try that gets files
 # through starts the list again. The NBA lets about 600 requests through before a block, at any pace, so
-# how soon a run asks again is what sets the backfill's speed.
+# how soon a run asks again is what sets the backfill's speed. Only this run asks that soon: the other
+# programs, the live lanes among them, leave the host alone for the time in config/collectors.toml.
 _BLOCK_WAITS_SECONDS = (600, 1200, 2400, 3600)
 # A run asks again this long after the wait, so that the host's own stop is surely over.
 _AFTER_BLOCK_SECONDS = 30
@@ -245,21 +286,16 @@ _AFTER_BLOCK_SECONDS = 30
 _GAP_SPREAD_SECONDS = 2.0
 
 
-def _paced(settings: Settings, hosts: Iterable[str], gap: float | None, stop_for: int | None = None) -> _Pace:
-    """The pace of one run: at least ``gap`` seconds between two requests to each of ``hosts``, and a
-    host left alone for ``stop_for`` seconds after failures in a row. A host whose own gap is longer
-    keeps it."""
-    rules = dict(settings.collectors.hosts)
+def _paced(settings: Settings, hosts: Iterable[str], gap: float | None) -> _Pace:
+    """The pace of one run: at least ``gap`` seconds between two requests to each of ``hosts``. A host
+    whose own gap is longer keeps it."""
     own: dict[str, tuple[float, float]] = {}
-    for name in hosts:
-        rule = rules[name]
-        if gap is not None:
+    if gap is not None:
+        for name in hosts:
+            rule = settings.collectors.hosts[name]
             longest = max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS)
             own[name] = (max(rule.min_gap_seconds, gap), longest)
-        if stop_for is not None:
-            rules[name] = rule.model_copy(update={"stop_for_seconds": stop_for})
-    collectors = settings.collectors.model_copy(update={"hosts": rules})
-    return _Pace(settings.model_copy(update={"collectors": collectors}), own)
+    return _Pace(settings, own)
 
 
 @app.command("games")
@@ -294,18 +330,39 @@ def games_command(
     command can be stopped and run again. Run `swish collect schedule` first: the games come from the
     newest saved schedule.
     """
-    from swish.collectors.sources import games
-
     runtime: Runtime = context.obj
     paths = runtime.paths
     start = _day(first, "--from")
     end = _day(last, "--to") if last is not None else start
     if end < start:
         raise CollectorError(f"--to {end} is before --from {start}.")
-    span = f"{start}" if start == end else f"{start} to {end}"
-    clock = new_clock()
-    awake = None
+    clock = ends_for_a_deploy(paths, new_clock())
 
+    with _awake(keep_going and not dry_run) as awake, _stoppable(paths, "fetched"):
+        _fetch_rounds(
+            runtime, clock, start, end, dry_run=dry_run, keep_going=keep_going, gap=gap, awake=awake
+        )
+
+
+def _fetch_rounds(
+    runtime: Runtime,
+    clock: Clock,
+    start: date,
+    end: date,
+    *,
+    dry_run: bool,
+    keep_going: bool,
+    gap: float | None,
+    awake: bool,
+) -> None:
+    """Fetch the files of the games from ``start`` to ``end``. With ``keep_going``, wait out each block and
+    fetch what is left in another round."""
+    from swish.collectors.sources import games
+
+    paths = runtime.paths
+    span = f"{start}" if start == end else f"{start} to {end}"
+    # The stops this run made and waited its own time for. They hold for every other program.
+    past_stops: dict[str, datetime] = {}
     rounds = 0
     # How many tries in a row have found a host still blocked.
     still_blocked = 0
@@ -327,7 +384,7 @@ def games_command(
 
         jobs = plan.jobs
         hosts = sorted({job.request.host for job in jobs})
-        pace = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
+        pace = _paced(runtime.settings, hosts, gap)
         gone = f", {plan.unavailable:,} unavailable at the NBA" if plan.unavailable else ""
         typer.echo(
             f"{span}: {_many(len(plan.games), 'finished game')}, "
@@ -359,13 +416,11 @@ def games_command(
         if not jobs:
             typer.echo("Nothing to fetch.")
             return
-        if keep_going and awake is None:
-            awake = keep_awake()
-            if awake is not None:
-                typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+        if awake and rounds == 1:
+            typer.echo(_AWAKE_LINE)
 
         began = clock.now()
-        outcomes, stopped = _fetch_games(runtime, pace, clock, plan.games, jobs)
+        outcomes, stopped, made = _fetch_games(runtime, pace, clock, plan.games, jobs, past_stops)
         counts = Counter(outcome.result for outcome in outcomes)
         typer.echo(
             f"{_many(len(outcomes), 'file')}: "
@@ -381,7 +436,10 @@ def games_command(
             now = clock.now()
             saved = counts[Result.SAVED]
             still_blocked = 0 if saved else min(still_blocked + 1, len(_BLOCK_WAITS_SECONDS) - 1)
-            again = max(max(stopped.values()), now + timedelta(seconds=_BLOCK_WAITS_SECONDS[still_blocked]))
+            past_stops.update(made)
+            # A stop that another program made is waited out.
+            others = [until for name, until in stopped.items() if made.get(name) != until]
+            again = max([now + timedelta(seconds=_BLOCK_WAITS_SECONDS[still_blocked]), *others])
             again += timedelta(seconds=_AFTER_BLOCK_SECONDS)
             minutes = round((now - began).total_seconds() / 60)
             typer.echo(
@@ -392,11 +450,7 @@ def games_command(
             if still_blocked:
                 typer.echo("  The last try found it still blocked, so this wait is longer.")
             typer.echo("  Ctrl-C stops the run, and the same command carries on from there.")
-            try:
-                clock.sleep((again - clock.now()).total_seconds())
-            except KeyboardInterrupt:
-                typer.echo("Stopped while waiting. Run the same command again to carry on.")
-                raise typer.Exit(130) from None
+            clock.sleep(max((again - clock.now()).total_seconds(), 0.0))
             continue
         for note in _stop_notes(stopped):
             typer.echo(note, err=True)
@@ -408,9 +462,15 @@ def games_command(
 
 
 def _fetch_games(
-    runtime: Runtime, pace: _Pace, clock: Clock, planned: Sequence["GamePlan"], jobs: Sequence[Job]
-) -> tuple[list[Outcome], dict[str, datetime]]:
-    """Fetch one round of game files, with a line for each game as its last file ends.
+    runtime: Runtime,
+    pace: _Pace,
+    clock: Clock,
+    planned: Sequence["GamePlan"],
+    jobs: Sequence[Job],
+    past_stops: Mapping[str, datetime],
+) -> tuple[list[Outcome], dict[str, datetime], dict[str, datetime]]:
+    """Fetch one round of game files, with a line for each game as its last file ends. Returns how each
+    file ended, the hosts that are being left alone, and those of them that this round stopped.
 
     A game none of whose files were tried, because its hosts are being left alone, gets no line: the
     summary counts them.
@@ -446,13 +506,13 @@ def _fetch_games(
                 pull = each.job.pull
                 typer.echo(f"      {names[pull.source, pull.endpoint]}: {each.detail}")
 
-    fetcher = _fetcher(runtime, clock, pace)
+    fetcher = _fetcher(runtime, clock, pace, past_stops)
     try:
         outcomes = fetcher.run(jobs, report, on_retry=_retry_note)
     finally:
         # Also after Ctrl-C, so that what a stopped run saved is listed.
         _load_manifest(runtime.paths)
-    return outcomes, fetcher.stopped()
+    return outcomes, fetcher.stopped(), fetcher.stops_made()
 
 
 @app.command("audit")
@@ -1224,7 +1284,7 @@ def timed_command(
     rules = runtime.settings.collectors.daily
     timed_rules = runtime.settings.collectors.timed
     odds_rules = _odds_rules(runtime, spend)
-    clock = new_clock()
+    clock = ends_for_a_deploy(paths, new_clock()) if watch else new_clock()
     fetcher = _fetcher(runtime, clock)
     problems = 0
     charged = 0
@@ -1316,26 +1376,29 @@ def timed_command(
                 f"{_local(until)}, when the collecting day ends. Ctrl-C stops it sooner."
             )
         odds_note(report.today)
-        if awake is not None:
-            typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+        if awake:
+            typer.echo(_AWAKE_LINE)
 
-    awake = keep_awake()
     runs: list[TimedReport] = []
 
     def each(report: TimedReport) -> None:
         runs.append(report)
         show(report)
 
-    try:
-        timed.watch(
-            paths, rules, timed_rules, fetcher, clock, odds_rules=odds_rules, on_start=started, on_run=each
-        )
-        typer.echo("The watch is over.")
-    except KeyboardInterrupt:
-        typer.echo("\nStopped.")
-    finally:
-        if awake is not None:
-            awake.terminate()
+    code = 0
+    with _awake() as awake:
+        try:
+            timed.watch(
+                paths, rules, timed_rules, fetcher, clock,
+                odds_rules=odds_rules, on_start=started, on_run=each,
+            )  # fmt: skip
+            typer.echo("The watch is over.")
+        except KeyboardInterrupt:
+            typer.echo("\nStopped.")
+            code = 130
+        except DeployWaitingError as waiting:
+            typer.echo(f"{waiting}", err=True)
+            code = 1
     if runs:
         # Where the day stands now, worked out afresh, since the last run may be a while ago.
         final = timed.run(paths, rules, timed_rules, fetcher, clock, odds_rules=odds_rules, dry_run=True)
@@ -1358,14 +1421,17 @@ def timed_command(
             _load_logs(runtime, clock, [runs[0].today])
     for note in _stop_notes(fetcher.stopped()):
         typer.echo(note, err=True)
+    if code:
+        raise typer.Exit(code)
 
 
 def _tell_the_lane(report: "TimedReport", problems: int) -> None:
-    """Tell the lane that started this run what it did, for the run log. A run that saved nothing and
-    had no trouble says nothing, so a quiet minute leaves no line there."""
-    results = Counter(outcome.result for _, outcome in report.ended)
+    """Tell the lane that started this run what it did, for the run log. A run that saved nothing, spent
+    nothing and had no trouble says nothing, so a quiet minute leaves no line there. A file that isn't
+    there yet is no trouble, and isn't counted."""
+    results = Counter(outcome.result for _, outcome in report.ended if not outcome.absent)
     saved = results[Result.SAVED]
-    if not saved and not problems:
+    if not saved and not problems and not report.charged:
         return
     words = [f"{count} {_WORDS.get(result, result.value)}" for result, count in results.items()]
     if report.charged:
@@ -1487,6 +1553,10 @@ def load_logs_command(
         with visit(runtime.paths) as db:
             counts = Counter(dict(db.execute(queries.COUNT_PULLS_BY_STATUS).fetchall()))
         typer.echo(f"{_many(pulls, 'pull')} in the pull log: {_status_counts(counts) or 'none yet'}.")
+    if files or pulls:
+        # A minute that found nothing new leaves no line in the run log.
+        listed = f"{_many(files, 'new file')} listed, {_many(pulls, 'pull')} brought up to date"
+        report_run(rows=files + pulls, message=listed)
     if left_out is not None:
         raise left_out
 
@@ -1593,7 +1663,7 @@ def backfill_odds_command(
             "same, add --spend. --dry-run prints the cost and buys nothing."
         )
     pace = gap if gap is not None else rules.backfill.gap_seconds
-    clock = new_clock()
+    clock = ends_for_a_deploy(paths, new_clock())
     fetcher = _fetcher(runtime, clock, _own_gap(runtime.settings, odds.HOST, pace))
     keep = rules.backfill.keep_credits
 
@@ -1699,10 +1769,9 @@ def backfill_odds_command(
         left = odds.read_credits(paths)
         typer.echo(line + (f". {left.remaining:,} remain." if left is not None else "."))
 
-    awake = None if dry_run else keep_awake()
-    if awake is not None:
-        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
-    try:
+    with _awake(not dry_run) as awake, _stoppable(paths, "bought"):
+        if awake:
+            typer.echo(_AWAKE_LINE)
         report = odds_backfill.run(
             paths, rules, runtime.settings.collectors.daily, fetcher, clock, schedules,
             steps=steps, first=start, last=end, dry_run=dry_run,
@@ -1711,13 +1780,6 @@ def backfill_odds_command(
             on_day=show_day,
             on_retry=_retry_note,
         )  # fmt: skip
-    except KeyboardInterrupt:
-        _load_manifest(paths)
-        typer.echo("Stopped. What was bought is saved. Run the same command again to carry on.")
-        raise typer.Exit(130) from None
-    finally:
-        if awake is not None:
-            awake.terminate()
     if dry_run:
         typer.echo("Dry run: nothing was bought.")
         return
@@ -1774,19 +1836,21 @@ def backfill_odds_command(
         typer.echo(
             f"Stopped {stage} step {at.step.number}, {at.step.name}: {remain}, and {rest} would leave "
             f"fewer than the {keep:,} kept for the live snapshots. To buy part of it, name a season or "
-            "dates."
+            "dates.",
+            err=True,
         )
     elif report.ended is Ended.DAY_NOT_COVERED and at is not None:
         stage, rest = ("partway through", "the rest of it") if report.partway else ("before", "the day")
         typer.echo(
             f"Stopped {stage} {at.day}: {remain}, and {rest} would leave fewer than the {keep:,} kept "
-            "for the live snapshots."
+            "for the live snapshots.",
+            err=True,
         )
     words = [f"{results[each]:,} {each.value}" for each in Where if results[each]]
     if report.charged:
         words.append(f"{report.charged:,} credits")
     report_run(rows=results[Where.SAVED], message=", ".join(words) or "nothing to buy")
-    if report.ended in (Ended.FAILED, Ended.TURNED_DOWN):
+    if report.ended is not None:
         raise typer.Exit(1)
 
 
@@ -1850,7 +1914,7 @@ def backfill_injuries_command(
     end = _day(last, "--to") if last is not None else None
     if start is not None and end is not None and end < start:
         raise CollectorError(f"--to {end} is before --from {start}.")
-    clock = new_clock()
+    clock = ends_for_a_deploy(paths, new_clock())
 
     if seasons is None and (start is not None or end is not None):
         schedules = [
@@ -1922,21 +1986,13 @@ def backfill_injuries_command(
             line += ". With no saved report to check the host by, those not there are asked for next time"
         typer.echo(line + ".")
 
-    awake = None if dry_run else keep_awake()
-    if awake is not None:
-        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
-    try:
+    with _awake(not dry_run) as awake, _stoppable(paths, "fetched"):
+        if awake:
+            typer.echo(_AWAKE_LINE)
         report = injury_backfill.run(
             paths, rules, runtime.settings.collectors.daily, fetcher, clock, schedules,
             first=start, last=end, dry_run=dry_run, recheck=recheck, on_survey=show_survey, on_day=show_day,
         )  # fmt: skip
-    except KeyboardInterrupt:
-        _load_manifest(paths)
-        typer.echo("Stopped. What was fetched is saved. Run the same command again to carry on.")
-        raise typer.Exit(130) from None
-    finally:
-        if awake is not None:
-            awake.terminate()
     if dry_run:
         typer.echo("Dry run: nothing was fetched.")
         return
@@ -2017,10 +2073,16 @@ def backfill_reference_command(
     runtime: Runtime = context.obj
     paths = runtime.paths
     rules = runtime.settings.collectors.reference
-    clock = new_clock()
+    clock = ends_for_a_deploy(paths, new_clock())
     today = clock.now().astimezone(EASTERN).date()
     current = schedule.season_of(today, schedule.load_all(paths))
-    covered = reference.seasons_between(min(rules.history_from, rules.combine_from), current)
+    begins = min(rules.history_from, rules.combine_from)
+    covered = reference.seasons_between(begins, current)
+    if not covered:
+        raise CollectorError(
+            f"The backfill covers no season yet: config/collectors.toml has it begin with {begins}, and "
+            f"the season now is {current}."
+        )
     for name in seasons or []:
         if name not in covered:
             raise CollectorError(
@@ -2111,21 +2173,13 @@ def backfill_reference_command(
             if each.result in (Result.REJECTED, Result.FAILED):
                 typer.echo(f"      {reference.what(each_pull)}: {each.detail}")
 
-    awake = None if dry_run else keep_awake()
-    if awake is not None:
-        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
-    try:
+    with _awake(not dry_run) as awake, _stoppable(paths, "fetched"):
+        if awake:
+            typer.echo(_AWAKE_LINE)
         report = reference_backfill.run(
             paths, rules, fetcher, clock, current, only=seasons, dry_run=dry_run,
             on_survey=show_survey, on_details=show_details, on_end=show, on_retry=_retry_note,
         )  # fmt: skip
-    except KeyboardInterrupt:
-        _load_manifest(paths)
-        typer.echo("Stopped. What was fetched is saved. Run the same command again to carry on.")
-        raise typer.Exit(130) from None
-    finally:
-        if awake is not None:
-            awake.terminate()
     if dry_run:
         typer.echo("Dry run: nothing was fetched.")
         return

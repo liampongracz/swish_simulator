@@ -19,7 +19,7 @@ from swish.collectors import planner, plans, queries
 from swish.collectors.errors import CollectorError
 from swish.collectors.planner import Standing
 from swish.collectors.plans import PlannedPull
-from swish.common import DailySettings, Paths
+from swish.common import DailySettings, Paths, write_whole
 from swish.db import transaction, visit
 
 # Rows written in one visit to the database. A visit stays short, so other jobs are never kept waiting.
@@ -144,6 +144,5 @@ def load_changed(paths: Paths, rules: DailySettings, now: datetime) -> int:
     if not changed:
         return 0
     written = load(paths, rules, now, changed)
-    file = paths.writable(paths.plans_loaded_file)
-    file.write_text(json.dumps(marks), encoding="utf-8")
+    write_whole(paths.writable(paths.plans_loaded_file), json.dumps(marks))
     return written

@@ -32,6 +32,8 @@ COLLECTOR = "injuries"
 SMALLEST_REPORT_BYTES = 4096
 # The host answers 403 for a report it doesn't have, and may one day answer 404.
 _ABSENT = frozenset({403, 404})
+# The mark a PDF ends in, and how near its end a reader looks for it. One cut short on the way has none.
+_PDF_ENDS_IN, _NEAR_THE_END = b"%%EOF", 1024
 # Until this time the NBA issued one report an hour and named it by the hour, such as 05PM. From it on
 # a report comes at each step of the settings and its name carries the minutes, such as 05_15PM.
 BY_THE_HOUR_UNTIL = datetime(2025, 12, 22, 9, 0, tzinfo=EASTERN)
@@ -39,11 +41,13 @@ _HOUR = timedelta(hours=1)
 
 
 def check(content: bytes) -> str | None:
-    """A PDF of more than a few kilobytes."""
+    """A PDF of more than a few kilobytes that is there to its end."""
     if not content.startswith(b"%PDF"):
         return "it is not a PDF"
     if len(content) <= SMALLEST_REPORT_BYTES:
         return f"it is only {len(content):,} bytes, too small to be a report"
+    if _PDF_ENDS_IN not in content[-_NEAR_THE_END:]:
+        return "it stops before the end of the PDF"
     return None
 
 

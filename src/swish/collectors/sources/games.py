@@ -45,7 +45,7 @@ from swish.common import Paths
 # The name a plan file gives this collector.
 COLLECTOR = "games"
 
-_NOT_JSON = "it is not valid JSON"
+NOT_JSON = "it is not valid JSON"
 
 
 def _game_of(content: bytes, key: str, game_id: str) -> tuple[Any, str | None]:
@@ -53,7 +53,7 @@ def _game_of(content: bytes, key: str, game_id: str) -> tuple[Any, str | None]:
     try:
         whole = json.loads(content)
     except ValueError:
-        return None, _NOT_JSON
+        return None, NOT_JSON
     game = whole.get(key) if isinstance(whole, dict) else None
     if not isinstance(game, dict):
         return None, f'it has no "{key}" part'
@@ -203,7 +203,7 @@ def rotation_check(game_id: str) -> Check:
         try:
             whole = json.loads(content)
         except ValueError:
-            return _NOT_JSON
+            return NOT_JSON
         tables = whole.get("resultSets") if isinstance(whole, dict) else None
         if not isinstance(tables, list):
             return 'it has no "resultSets" part'

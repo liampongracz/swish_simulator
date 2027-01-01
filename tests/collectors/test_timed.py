@@ -250,6 +250,20 @@ def test_only_one_timed_run_works_at_a_time(home: Path, transport: SavedResponse
     assert not run(home, transport, time).busy
 
 
+def test_a_dry_run_looks_beside_a_run_that_works_and_never_keeps_one_from_starting(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 9, 0))
+    morning(home, transport, time)
+    paths = repo_paths(home)
+    assert len(run(home, transport, time, dry_run=True).due) == 14
+    assert not paths.timed_run_lock_file.exists()
+    with paths.timed_run_lock_file.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        report = run(home, transport, time, dry_run=True)
+    assert not report.busy and len(report.due) == 14 and transport.requests == []
+
+
 def test_a_request_that_fails_is_not_tried_again_within_the_run(
     home: Path, transport: SavedResponses
 ) -> None:

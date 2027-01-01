@@ -10,7 +10,7 @@ import pytest
 from swish.archive import Archive, companion_files, read_companion
 from swish.collectors import CollectorError, daily, planner, plans
 from swish.collectors.daily import RunReport
-from swish.collectors.fetcher import Answer, Fetcher, Result
+from swish.collectors.fetcher import Answer, Fetcher, Request, Result
 from swish.collectors.planner import Status
 from tests.collectors.helpers import (
     DAILY,
@@ -105,6 +105,29 @@ def test_after_three_files_are_deleted_the_next_run_fetches_exactly_those_three(
     )
     assert [outcome.result for outcome in report.outcomes] == [Result.SAVED] * 3
     assert report.statuses(FRIDAY) == {Status.DONE: A_DAY} and report.complete == [FRIDAY]
+
+
+def test_a_day_that_gets_a_pull_from_another_run_meanwhile_stays_open(
+    home: Path, transport: SavedResponses
+) -> None:
+    paths, time = repo_paths(home), FakeClock(eastern(13, 6, 5))
+    get = transport.get
+
+    def while_another_plans(request: Request, timeout: float) -> Answer:
+        plan = plans.read_plan(paths, FRIDAY)
+        if plan is not None and plan.settled:
+            transport.get = get  # type: ignore[method-assign]
+            of_a_game = next(pull for pull in plan.pulls if pull.game_id)
+            one_more = of_a_game.model_copy(update={"pull_id": 0, "game_id": "0022609999"})
+            plans.write_plan(paths, FRIDAY, [one_more], settled=True, now=time.now())
+        return get(request, timeout)
+
+    transport.get = while_another_plans  # type: ignore[method-assign]
+    report = run(home, transport, time)
+    # The run saw the plan without that pull to its end, and everything in it was done.
+    assert report.complete == [] and report.statuses(FRIDAY) == {Status.DONE: A_DAY, Status.PENDING: 1}
+    plan = plans.read_plan(paths, FRIDAY)
+    assert plan is not None and not plan.complete
 
 
 def test_a_run_whose_last_complete_day_is_two_days_back_catches_up_in_order(

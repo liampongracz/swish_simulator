@@ -72,7 +72,9 @@ so, and nothing changes. The way back is forward: a new commit that undoes the c
 - **Live programs wait.** A live program started while the hold file exists ends at once with a message
   that says why. Cron starts each lane again a minute later.
 - **A deploy waits for live programs.** Each live program lists itself under `data/live/state/running`
-  while it works. A deploy starts its move only when that list is empty.
+  while it works. A deploy starts its move only when that list is empty. The collectors' runs that take
+  hours, such as a backfill, see the hold and end by themselves, so they needn't be stopped first. Start
+  them again after the deploy.
 - **The database viewer** is a live program too, while it is open. Close it before a deploy.
 - **A deploy doesn't wait for the UI**, which is left running. While the hold file exists its pages say
   that a deploy is under way and ask the database nothing. Once the live copy has moved they ask for

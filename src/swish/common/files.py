@@ -3,6 +3,7 @@ folder in place of an old one, how much room the disk has, and files iCloud Driv
 
 import errno
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import uuid
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 # What `cp` says where the file system can't make a clone. Anything else it says is a real failure. Some
 # disks that aren't the Mac's own kind may call it an invalid argument. If the files are what is wrong, the
@@ -124,6 +126,23 @@ def add_lines(file: Path, text: str, *, flushed: bool = True) -> None:
         os.close(handle)
     if flushed and is_new:
         flush_folder(file.parent)
+
+
+def json_line(line: str) -> dict[str, Any] | None:
+    """The JSON object that a line of a log holds, or None when the line was cut short.
+
+    A program that lost power can leave half a line, and the next one may have added its own straight
+    behind it. So when a line can't be read whole, what starts at a later brace may still be a whole one.
+    """
+    start = line.find("{")
+    while start >= 0:
+        try:
+            found = json.loads(line[start:])
+        except ValueError:
+            start = line.find("{", start + 1)
+        else:
+            return found if isinstance(found, dict) else None
+    return None
 
 
 # What the name of a folder ends in while a new one takes its place.

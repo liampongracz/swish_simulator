@@ -330,3 +330,53 @@ def test_a_host_that_works_again_is_no_longer_marked_as_stopped(home: Path) -> N
     clock.advance(20 * 86400)
     stats.failed()
     assert stats.state() == HostState(failures_in_a_row=1)
+
+
+def test_a_program_can_look_past_a_stop_it_made_while_the_others_keep_to_it(home: Path) -> None:
+    clock, paths = FakeClock(), repo_paths(home)
+    backfill = stats_host(paths, clock)
+    for _ in range(3):
+        until = backfill.failed()
+    assert until == clock.now() + timedelta(hours=1)
+
+    # Ten minutes later it asks again. A live lane still leaves the host alone for the whole hour.
+    clock.advance(600)
+    sooner = Host(paths, "stats.nba.com", STEADY, clock, random.Random(7), past=until)
+    with sooner.turn():
+        pass
+    with pytest.raises(HostStoppedError), stats_host(paths, clock).turn():
+        pass
+    # One more failure doesn't let the others in either.
+    sooner.failed()
+    with pytest.raises(HostStoppedError), stats_host(paths, clock).turn():
+        pass
+
+    # A stop with another end holds for it as well.
+    for _ in range(2):
+        again = sooner.failed()
+    assert again == clock.now() + timedelta(hours=1)
+    with pytest.raises(HostStoppedError) as stopped, sooner.turn():
+        pass
+    assert stopped.value.until == again
+
+    # Once the host works again for the one that asked, it works for everybody.
+    sooner.succeeded()
+    with stats_host(paths, clock).turn():
+        pass
+
+
+def test_the_state_file_is_never_seen_half_written(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, paths = FakeClock(), repo_paths(home)
+    stats = stats_host(paths, clock)
+    until = [stats.failed() for _ in range(3)][-1]
+    state, replaced = paths.host_state_file("stats.nba.com"), Path.replace
+
+    def cut_off(staged: Path, target: Path) -> Path:
+        # The power goes just before the new state takes the old one's place.
+        raise OSError("no power")
+
+    monkeypatch.setattr(Path, "replace", cut_off)
+    with pytest.raises(OSError, match="no power"):
+        stats.failed()
+    monkeypatch.setattr(Path, "replace", replaced)
+    assert HostState.from_json(state.read_text()).stopped_until == until

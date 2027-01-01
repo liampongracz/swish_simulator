@@ -307,9 +307,9 @@ def test_markets_no_book_has_posted_are_not_charged(home: Path, transport: Saved
     found = credits.day_credits(repo_paths(home), FRIDAY, DAILY, time.now())
     assert found is not None
     props = found.kinds[1]
-    # The plan is the most the props can cost.
+    # The plan is the most the props can cost: three calls a game, now that the books' start is known.
     assert (props.kind, props.statuses[Status.DONE], props.charged) == ("player props", 2, 30)
-    assert props.planned == 4 * 17
+    assert props.planned == 6 * 17
 
 
 # Spending only with leave, and holding back when credits are short.
@@ -322,10 +322,11 @@ def test_without_leave_to_spend_no_odds_are_planned_or_fetched(home: Path, trans
     assert odds_asked(transport) == [] and odds_pulls(home) == []
     assert report.unpaid == () and report.charged == 0
 
-    # A run that may spend plans the day's snapshots and makes the one that is due.
+    # A run that may spend plans the day's snapshots and makes the one that is due. Its answer gives the
+    # books' starts, which add two game-line snapshots and each game's closing props.
     report = run(home, transport, time)
     assert odds_asked(transport) == ["odds"] and report.charged == 3
-    assert len(odds_pulls(home)) == 45
+    assert len(odds_pulls(home)) == 45 + 2 + 2
 
     # After that a run without leave still fetches none of them, and doesn't wake for them either.
     time.time = eastern(13, 9, 15)
@@ -407,6 +408,57 @@ def test_props_wait_for_a_game_line_response_when_none_is_saved_yet(
     report = run(home, transport, time)
     assert odds_asked(transport) == ["odds", "event_odds", "event_odds"]
     assert all(outcome.result is Result.SAVED for _, outcome in report.ended if _.source == odds.SOURCE)
+
+
+def test_an_earlier_response_says_nothing_of_a_game_that_was_posted_since(
+    home: Path, transport: SavedResponses
+) -> None:
+    """The books post a game at noon. At 5:15 PM the game-line call fails, and the newest response is the
+    one from 9 AM, without the game."""
+    time = FakeClock(eastern(13, 8, 50))
+    morning(home, transport, time)
+    late, other = "0022600034", "0022600035"
+    transport.odds.unlisted = {late}
+    time.time = eastern(13, 9)
+    run(home, transport, time)
+    transport.odds.unlisted = set()
+    time.time = eastern(13, 17, 15)
+    transport.instead["odds"] = [Answer(503, b"")] * 4
+    report = run(home, transport, time)
+    # The other game's props don't wait. This one's are left due, and not given up.
+    assert [pull.game_id for pull, outcome in report.ended if outcome.done and pull.game_id] == [other]
+    assert report.unlisted == ()
+
+    time.time = eastern(13, 17, 17)
+    report = run(home, transport, time)
+    assert odds_asked(transport) == ["odds", "event_odds"]
+    assert [pull.game_id for pull, outcome in report.ended if outcome.done and pull.game_id] == [late]
+
+
+def test_a_run_takes_the_closing_snapshots_its_own_first_response_brings(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    loaded = schedule.load(repo_paths(home), "2026-27")
+    assert loaded is not None
+    playing = [game.game_id for game in loaded.games if game.day == FRIDAY]
+    # The laptop was asleep all day, and wakes at 6:46 PM with no game line saved. The books have both
+    # games start at 6:52 PM, which the first answer of this run is the first to say.
+    start = eastern(13, 18, 52)
+    transport.odds.listed_wrong = dict.fromkeys(playing, (start, start - START))
+    slow_to_answer(transport, time, "injury_report", 10)
+    time.time = start - 6 * MINUTE
+    report = run(home, transport, time)
+    # The day's reports keep this run busy past the start, so it takes them itself.
+    assert time.now() > start
+    took = {pull.slot_at: outcome for pull, outcome in report.ended if pull.endpoint == "odds"}
+    assert {start - 5 * MINUTE, start - MINUTE} <= set(took)
+    closing = took[start - MINUTE].companion
+    assert closing is not None and start - MINUTE <= closing.fetched_at < start
+    assert {pull.game_id for pull in report.due if pull.slot_at == start - MINUTE and pull.game_id} == set(
+        playing
+    )
 
 
 # Buying back.

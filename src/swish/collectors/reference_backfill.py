@@ -108,13 +108,14 @@ def _newest(found: Iterable[Companion], by: str) -> list[Companion]:
 
 
 def details(paths: Paths, rules: ReferenceSettings, current: str, now: datetime) -> list[Ask]:
-    """One ask for each player who played in a season the backfill covers and is on no saved roster.
+    """One ask for each player who played in a past season the backfill covers and is on no saved roster.
 
     Who played comes from the newest saved totals of each season, and who is on a roster from each
-    team's newest roster of every season the archive has, the current one among them.
+    team's newest roster of every season the archive has, the current one among them. The current
+    season's totals are left out: its rosters still change, and it is counted once it is over.
     """
     played: set[str] = set()
-    for season in reference.seasons_between(rules.history_from, current):
+    for season in reference.seasons_between(rules.history_from, reference.before(current)):
         for each in _saved(paths, reference.TOTALS, season)[-1:]:
             played |= reference.players_in(reference.TOTALS, read_content(paths, each))
     listed: set[str] = set()

@@ -254,7 +254,7 @@ def complete_day(paths: Paths, day: date) -> None:
         if pull.game_id:
             saved = save(paths, pull, start + timedelta(minutes=1))
             plans.record_attempt(paths, day, tried(pull, start + timedelta(minutes=1), "saved", saved))
-    plans.mark_complete(paths, day)
+    plans.mark_complete(paths, plan)
 
 
 def test_the_first_run_ever_starts_today(home: Path) -> None:

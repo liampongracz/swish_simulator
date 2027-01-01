@@ -105,6 +105,10 @@ def test_an_injury_report_is_a_pdf_of_some_size() -> None:
     assert injuries.check(injury_report()) is None
     assert injuries.check(b"<html>Access Denied</html>") == "it is not a PDF"
     assert injuries.check(b"%PDF-1.7\n") == "it is only 9 bytes, too small to be a report"
+    # A report cut short on its way still starts like a PDF and is of some size.
+    assert injuries.check(injury_report()[:-20]) == "it stops before the end of the PDF"
+    # Some bytes may follow the mark a PDF ends in.
+    assert injuries.check(injury_report() + b"\r\n" * 20) is None
 
 
 # The lineups file.
@@ -158,6 +162,10 @@ def test_a_lineups_file_is_json_with_a_list_of_games() -> None:
     assert lineups.check(b"<html>") == "it is not valid JSON"
     assert lineups.check(b"{}") == "it has no list of games"
     assert lineups.check(b"[]") == "it has no list of games"
+    assert lineups.check(b'{"games": []}') is None
+    without = "it lists a game without awayTeam, gameId, homeTeam"
+    for game in ("null", '"0022600140"', '{"gameId": "0022600140", "homeTeam": {}}'):
+        assert lineups.check(f'{{"games": [{game}]}}'.encode()) == without
 
 
 # The referee page.

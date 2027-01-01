@@ -351,7 +351,9 @@ def _start(game: Game, listed: Mapping[str, Listed], assume_from: datetime | Non
     """
     assert game.tip_at is not None
     if game.game_id in listed:
-        return listed[game.game_id].starts_at
+        # To the minute. A start of 5:01:10 PM would put the closing snapshot ten seconds after the one of
+        # 5:00 PM, which would then have to be fetched within those ten seconds.
+        return listed[game.game_id].starts_at.replace(second=0, microsecond=0)
     return game.tip_at if assume_from is not None and assume_from >= game.tip_at else None
 
 

@@ -27,16 +27,19 @@ COLLECTOR = "lineups"
 
 # stats.nba.com answers for a file it doesn't have with a redirect, which is not followed.
 _ABSENT = frozenset({301, 302, 303, 307, 308, 404})
+_EVERY_GAME_HAS = frozenset({"gameId", "homeTeam", "awayTeam"})
 
 
 def check(content: bytes) -> str | None:
-    """Valid JSON with a list of games."""
+    """Valid JSON with a list of games, each with its ID and its two teams."""
     try:
         whole = json.loads(content)
     except ValueError:
         return "it is not valid JSON"
     if not isinstance(whole, dict) or not isinstance(whole.get("games"), list):
         return "it has no list of games"
+    if any(not isinstance(game, dict) or not set(game) >= _EVERY_GAME_HAS for game in whole["games"]):
+        return f"it lists a game without {', '.join(sorted(_EVERY_GAME_HAS))}"
     return None
 
 

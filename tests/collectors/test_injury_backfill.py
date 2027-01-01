@@ -21,6 +21,7 @@ from tests.collectors.helpers import (
     SETTINGS,
     TIMED,
     SavedResponses,
+    a_deploy_holds,
     another_backfill,
     eastern,
     two_games_a_day,
@@ -551,6 +552,19 @@ def test_the_command_ends_with_an_error_when_the_host_refuses(home: Path, comman
     assert "Nothing of that day was written down as not there." in output
     assert len(command.requests) == 5 and saved(home) == []
     assert not repo_paths(home).injury_backfill_log.exists()
+
+
+def test_the_command_makes_way_for_a_deploy_and_carries_on_after_it(
+    home: Path, command: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    command.requests.clear()
+    with monkeypatch.context() as deploying:
+        a_deploy_holds(deploying, lambda: len(command.requests) >= 5)
+        output = run("backfill", "injuries", *FRIDAY_ONLY, code=1)
+    assert "A deploy is waiting to move the live copy, so this run ended early. What was fetched is" in output
+    assert len(command.requests) == 5 and len(saved(home)) == 5
+    assert "52 reports: 52 saved.\n" in run("backfill", "injuries", *FRIDAY_ONLY)
 
 
 def test_the_command_asks_again_for_what_was_written_down_as_not_there(

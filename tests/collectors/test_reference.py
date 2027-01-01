@@ -25,6 +25,7 @@ from tests.collectors.helpers import (
     SAVED_TEAM,
     SETTINGS,
     SavedResponses,
+    a_deploy_holds,
     another_backfill,
     changed,
     eastern,
@@ -189,15 +190,31 @@ def test_the_other_files_are_checked_for_what_was_asked_and_for_being_whole() ->
 
     totals = answer(reference.TOTALS, season="2025-26")
     assert reference.check(reference.TOTALS, "2025-26", finished=True)(totals) is None
-    early = stats_answer("LeagueDashPlayerStats", ["PLAYER_ID", "GP", "MIN"], [[1, 2, 40.0]] * 120)
+    headers, few = ["PLAYER_ID", "GP", "MIN"], [[1, 2, 40.0]] * 120
+
+    def of_season(season: str) -> bytes:
+        return stats_answer("LeagueDashPlayerStats", headers, few, {"Season": season})
+
     # A season that has just begun lists few players. A finished one that does is not whole.
-    assert reference.check(reference.TOTALS, "2026-27")(early) is None
+    assert reference.check(reference.TOTALS, "2026-27")(of_season("2026-27")) is None
     assert (
-        reference.check(reference.TOTALS, "2025-26", finished=True)(early)
+        reference.check(reference.TOTALS, "2025-26", finished=True)(of_season("2025-26"))
         == "it lists 120 players, and a whole file has 300 or more"
     )
     no_minutes = stats_answer("LeagueDashPlayerStats", ["PLAYER_ID", "GP"], [[1, 2]] * 400)
     assert reference.check(reference.TOTALS, "2025-26")(no_minutes) == "its rows have no games or minutes"
+    # The rows don't say which season they are of, and another season's pass every other check.
+    assert (
+        reference.check(reference.TOTALS, "2025-26", finished=True)(
+            answer(reference.TOTALS, season="2024-25")
+        )
+        == "it is for 2024-25, and 2025-26 was asked for"
+    )
+    nameless = stats_answer("LeagueDashPlayerStats", headers, few)
+    assert (
+        reference.check(reference.TOTALS, "2026-27")(nameless)
+        == "it is for a season it does not name, and 2026-27 was asked for"
+    )
 
 
 # The day's plan.
@@ -478,6 +495,19 @@ def test_the_backfill_fetches_every_file_then_the_players_no_roster_lists(
     assert {ask.where for ask in [*again.files, *(again.details or [])]} == {Where.SAVED}
 
 
+def test_the_season_under_way_adds_nobody_to_the_players_asked_for_one_by_one(
+    home: Path, transport: SavedResponses
+) -> None:
+    # On Monday the daily run fetches this season's totals. They list a player who was signed and waived
+    # since the season began, so he is on no roster.
+    transport.reference.waived.append(9004)
+    run_daily(home, transport, FakeClock(eastern(16, 6, 5)))
+    assert good_files(home)[reference.TOTALS] == 1
+    transport.reference.waived.remove(9004)
+    report = backfill(home, transport, FakeClock(eastern(16, 9)))
+    assert [ask.pull.item for ask in report.details or []] == ["9001", "9002", "9003"]
+
+
 def test_a_stopped_backfill_carries_on_and_counts_the_players_only_once_all_is_saved(
     home: Path, transport: SavedResponses
 ) -> None:
@@ -679,6 +709,26 @@ def test_the_backfill_command_ends_with_an_error_when_the_host_stops_answering(
     assert "34 files: 4 saved, 1 failed, 29 not tried.\n" in output
     assert "stats.nba.com failed several requests in a row, so swish is leaving it alone until" in output
     assert "Run the same command again after that." in output
+
+
+def test_the_backfill_command_makes_way_for_a_deploy_and_carries_on_after_it(
+    home: Path, transport: SavedResponses, typed: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as deploying:
+        a_deploy_holds(deploying, lambda: len(transport.requests) >= 6)
+        output = run("backfill", "reference", "--season", "2025-26", code=1)
+    assert "A deploy is waiting to move the live copy, so this run ended early. What was fetched is" in output
+    assert len(transport.requests) == 6
+    assert "28 files: 28 saved.\n" in run("backfill", "reference", "--season", "2025-26")
+
+
+def test_a_backfill_that_begins_with_a_season_to_come_says_so(
+    home: Path, transport: SavedResponses, typed: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reference, "seasons_between", lambda first, last: [])
+    output = run("backfill", "reference", "--season", "2025-26", code=1)
+    assert "The backfill covers no season yet: config/collectors.toml has it begin with 2000-01" in output
+    assert "the season now is 2026-27." in output and transport.requests == []
 
 
 def test_a_second_backfill_of_the_reference_files_is_refused_and_a_dry_run_is_not(

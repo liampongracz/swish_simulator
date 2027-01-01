@@ -553,8 +553,9 @@ def game_files(runtime: Runtime, day: date, now: datetime) -> Item:
 
     The value holds what is new, what is missing, what the list of known gaps already has and the rows
     of that list that no longer hold. The item warns of what the daily run doesn't deal with by itself.
+    In dev it is about live's archive, like the list and the audit command: dev's own is a scratch space.
     """
-    paths = runtime.paths
+    paths = runtime.paths.of_record()
     rules = runtime.settings.collectors.gaps
     schedules = schedule.load_all(paths)
     span = game_watch.window(schedules, day)
@@ -576,7 +577,7 @@ def game_files(runtime: Runtime, day: date, now: datetime) -> Item:
     )
     # Last night's games are the daily run's to fetch, and the pulls item says when it couldn't.
     never = [game for game in never if game.day < last]
-    since = _last_summary_at(paths, day, now)
+    since = _last_summary_at(runtime.paths, day, now)
     listed = [_gap(gap) | {"reason": gap.reason} for gap, _ in gaps.listed_since(paths, since)]
     in_report = {each.gap.file for each in report.stale}
     stale = [_gap(each.gap) | {"why": each.why} for each in report.stale]

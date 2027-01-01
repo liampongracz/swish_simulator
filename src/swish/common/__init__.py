@@ -8,7 +8,7 @@ from swish.common.checkout import Checkout, read_checkout
 from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
-from swish.common.files import add_lines, clone_file, flush_folder, write_whole
+from swish.common.files import add_lines, clone_file, flush_folder, json_line, write_whole
 from swish.common.heartbeat import LANE_SILENT_AFTER, Heartbeat, is_paused, read_heartbeat
 from swish.common.jobs import JobReport, collecting_report, report_run
 from swish.common.names import first_name_first
@@ -114,6 +114,7 @@ __all__ = [
     "is_paused",
     "is_running",
     "is_within",
+    "json_line",
     "read_checkout",
     "read_heartbeat",
     "report_run",

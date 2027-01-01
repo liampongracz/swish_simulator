@@ -128,12 +128,24 @@ def test_two_programs_that_plan_at_once_never_hand_out_the_same_id(home: Path) -
 
 def test_a_day_marked_complete_opens_again_when_it_gets_another_pull(home: Path) -> None:
     paths = repo_paths(home)
-    plans.write_plan(paths, DAY, [pull()], settled=True, now=NOW)
-    plans.mark_complete(paths, DAY)
+    plans.mark_complete(paths, plans.write_plan(paths, DAY, [pull()], settled=True, now=NOW))
     marked = plans.read_plan(paths, DAY)
     assert marked is not None and marked.complete
     assert plans.write_plan(paths, DAY, [pull()], settled=True, now=NOW).complete
     assert not plans.write_plan(paths, DAY, [pull("gamerotation")], settled=True, now=NOW).complete
+
+
+def test_a_day_that_got_a_pull_since_it_was_looked_at_is_not_marked_complete(home: Path) -> None:
+    paths = repo_paths(home)
+    looked_at = plans.write_plan(paths, DAY, [pull()], settled=True, now=NOW)
+    # Another program adds a pull while this one is still fetching.
+    newer = plans.write_plan(paths, DAY, [pull("gamerotation")], settled=True, now=NOW)
+    plans.mark_complete(paths, looked_at)
+    found = plans.read_plan(paths, DAY)
+    assert found is not None and not found.complete
+    plans.mark_complete(paths, newer)
+    found = plans.read_plan(paths, DAY)
+    assert found is not None and found.complete
 
 
 def test_each_try_is_one_line_and_a_line_cut_short_is_passed_over(home: Path) -> None:

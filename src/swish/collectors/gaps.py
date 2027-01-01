@@ -28,7 +28,6 @@ The database's ops.source_gaps holds both parts. ``swish db seed`` loads the see
 """
 
 import json
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -38,7 +37,7 @@ from typing import Any
 
 from swish.collectors import queries
 from swish.collectors.errors import CollectorError
-from swish.common import Paths
+from swish.common import Paths, add_lines, json_line
 from swish.db import read_seed, transaction, visit
 
 SEED_FILE = "ops.source_gaps.csv"
@@ -150,18 +149,18 @@ def _lines(paths: Paths) -> list[dict[str, Any]]:
     """Every line of the archive of record's own list, oldest first. In dev that is live's."""
     file = paths.of_record().archive_listed_gaps_file
     try:
-        text = file.read_text(encoding="utf-8")
+        # A line can have been cut short inside a letter of more than one byte.
+        text = file.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
     lines: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
+    for number, line in enumerate(text.split("\n"), start=1):
+        entry = json_line(line)
+        if entry is None:
+            # Cut short by a crash or a power cut. What it was to say is found out again: the file is
+            # listed, or taken off the list, by the next daily run that finds it so.
             continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            raise CollectorError(f"{file}, line {number}: it is not valid JSON.") from None
-        if not isinstance(entry, dict) or entry.get("action") not in (_LISTED, _WITHDRAWN):
+        if entry.get("action") not in (_LISTED, _WITHDRAWN):
             raise CollectorError(f'{file}, line {number}: its action is neither "listed" nor "withdrawn".')
         lines.append(entry)
     return lines
@@ -209,16 +208,8 @@ def listed_since(paths: Paths, since: datetime | None) -> list[tuple[Gap, dateti
 
 
 def _append(paths: Paths, entry: dict[str, Any]) -> None:
-    file = paths.writable(paths.archive_listed_gaps_file)
-    file.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
-    # One write of one whole line, so a reader never finds half of one.
-    descriptor = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(descriptor, line.encode("utf-8"))
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    add_lines(paths.writable(paths.archive_listed_gaps_file), line)
 
 
 def list_automatically(paths: Paths, gap: Gap, asked_on: Iterable[date], at: datetime) -> Gap:

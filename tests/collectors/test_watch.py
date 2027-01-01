@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from swish.archive import Archive
+from swish.archive import Archive, Companion, Pull, Reply, Saved
 from swish.collectors import audit, daily, gaps, planner, plans, watch
 from swish.collectors.daily import RunReport
 from swish.collectors.fetcher import Fetcher
@@ -74,6 +74,10 @@ def no_away_players(whole: Any) -> None:
 
 def no_away_players_tracked(whole: Any) -> None:
     whole["boxScorePlayerTrack"]["awayTeam"]["players"] = []
+
+
+def no_away_hustle(whole: Any) -> None:
+    whole["boxScoreHustle"]["awayTeam"]["players"] = []
 
 
 def a_stint_short(whole: Any) -> None:
@@ -273,6 +277,120 @@ def test_a_file_the_nba_never_has_is_asked_for_once_a_day_and_listed_as_unavaila
         assert plan_of_day is not None
         standings = planner.standings(paths, plan_of_day, DAILY, eastern(21, 7))
         assert Status.MISSED not in {standing.status for standing in standings.values()}, planned_day
+
+
+def test_a_file_the_nba_says_it_does_not_have_keeps_no_day_open_and_is_listed_after_a_week(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.gone.add((MATCHUPS, game))
+    paths = repo_paths(home)
+
+    for day in range(13, 19):
+        report = morning(home, transport, day)
+        assert asked_for(transport, MATCHUPS, game) == 1, day
+        assert report.settled.listed == []
+        # An answer of "no such file" leaves no copy behind, and its day still counts as one of asking.
+        assert asking_again(home, day) == ([(game, MATCHUPS, "recheck")] if day >= 15 else []), day
+    # Friday's pull was given up once it was told so again a day later, and its day was complete then.
+    friday = plans.read_plan(paths, date(2026, 11, 13))
+    assert friday is not None and friday.complete
+    [pull] = [each for each in friday.pulls if (each.game_id, each.endpoint) == (game, MATCHUPS)]
+    standing = planner.standings(paths, friday, DAILY, eastern(18, 7))[pull.key]
+    assert standing.status is Status.UNAVAILABLE
+    assert report.first_day == date(2026, 11, 18)
+
+    [listed] = morning(home, transport, 19).settled.listed
+    assert (listed.kind, listed.endpoint, listed.game_id) == (Kind.UNAVAILABLE, MATCHUPS, game)
+    assert listed.reason == (
+        "The NBA's answer was turned down on each of the 7 days it was asked for, from 2026-11-13 to "
+        "2026-11-19: stats.nba.com has no such file (404). Listed by swish."
+    )
+    # It is asked for again a set time after the last answer, whatever the answer was, and not daily.
+    rules = GAPS.model_copy(update={"reask_after_days": 3})
+    asked = []
+    for day in range(20, 26):
+        morning(home, transport, day, rules)
+        asked.append(asking_again(home, day))
+    assert asked == [[], [], [(game, MATCHUPS, "reask")], [], [], [(game, MATCHUPS, "reask")]]
+
+
+def test_an_error_page_or_a_run_past_midnight_adds_no_day_of_asking(home: Path) -> None:
+    paths, pull = repo_paths(home), Pull("nba_stats", MATCHUPS, game_id=STATS_GAME, season="2025-26")
+
+    def turned_down(at: datetime, reason: str) -> Companion:
+        kept = Archive(paths, FakeClock(at)).save(pull, Reply(b"{}", "json", fetched_at=at), rejected=reason)
+        assert isinstance(kept, Saved)
+        return kept.companion
+
+    copies = [
+        turned_down(eastern(13, 6, 5), NOT_THERE),
+        # A run that began in the evening and was still at it after midnight.
+        turned_down(eastern(14, 23, 50), NOT_THERE),
+        turned_down(eastern(15, 1, 20), NOT_THERE),
+        # A page from a machine in front of the NBA's says nothing of the file.
+        turned_down(eastern(16, 6, 5), games.NOT_JSON),
+    ]
+    assert watch._days(copies) == {date(2026, 11, 13), date(2026, 11, 14)}
+
+
+def test_a_rotation_that_comes_days_late_has_the_games_box_scores_asked_for_once_more(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, other = thursdays(transport)
+    transport.gone.add((ROTATION, game))
+    for day in (13, 14, 15):
+        morning(home, transport, day)
+    assert asking_again(home, 15) == [(game, ROTATION, "recheck")]
+
+    # The box scores were saved on Friday and Saturday, and the rotation first comes on Monday.
+    transport.gone.clear()
+    morning(home, transport, 16)
+    morning(home, transport, 16, hour=13)
+    for endpoint in WITH_MINUTES:
+        assert (asked_for(transport, endpoint, game), asked_for(transport, endpoint, other)) == (1, 0)
+    for day in (17, 18):
+        morning(home, transport, day)
+        assert asking_again(home, day) == []
+
+
+def test_a_rotation_corrected_by_its_second_pull_takes_a_box_score_with_it_that_was_turned_down(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    tracking = WITH_MINUTES[1]
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    morning(home, transport, 13)
+    # Saturday's second pulls bring the whole rotation and two of the box scores. They came together, so
+    # those two are of the same game as the NBA has it now. The third was turned down.
+    del transport.for_game[ROTATION, game]
+    transport.for_game[tracking, game] = stats_file(tracking, game, no_away_players_tracked)
+    morning(home, transport, 14)
+    del transport.for_game[tracking, game]
+    morning(home, transport, 15)
+    assert asking_again(home, 15) == [(game, tracking, "recheck")]
+    morning(home, transport, 16)
+    assert asking_again(home, 16) == []
+
+
+def test_a_box_score_listed_as_unavailable_is_asked_for_once_more_when_the_rotation_is_corrected(
+    home: Path, transport: SavedResponses, by_hand: list[Gap]
+) -> None:
+    game, _ = thursdays(transport)
+    row = unavailable(game, date(2026, 11, 13))
+    by_hand.append(replace(row, endpoint=HUSTLE))
+    transport.for_game[HUSTLE, game] = stats_file(HUSTLE, game, no_away_hustle)
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    for day in (13, 14, 15):
+        morning(home, transport, day)
+    del transport.for_game[ROTATION, game]
+    morning(home, transport, 16)
+    morning(home, transport, 16, hour=13)
+    assert asked_for(transport, HUSTLE, game) == 1
+    # It isn't there now either. One answer is enough for a file that is on the list.
+    for day in (17, 18):
+        morning(home, transport, day)
+        assert asking_again(home, day) == []
 
 
 def test_after_days_asleep_one_fetch_serves_the_second_pull_and_the_pull_that_asks_again(

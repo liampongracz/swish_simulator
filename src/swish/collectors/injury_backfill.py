@@ -42,7 +42,7 @@ from swish.collectors.fetcher import Fetcher, Outcome, Result
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import injuries, nba, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, Clock, DailySettings, Paths, TimedSettings, add_lines
+from swish.common import EASTERN, Clock, DailySettings, Paths, TimedSettings, add_lines, json_line
 
 # The run ends after this many requests in a row that got no usable answer,
 _MOST_FAILED = 5
@@ -150,12 +150,12 @@ def _key_of(pull: PlannedPull) -> _Key:
 def _read_log(paths: Paths) -> set[_Key]:
     found: set[_Key] = set()
     try:
-        lines = paths.injury_backfill_log.read_text().splitlines()
+        lines = paths.injury_backfill_log.read_text(encoding="utf-8", errors="replace").split("\n")
     except FileNotFoundError:
         return found
     for line in lines:
+        raw = json_line(line) or {}
         try:
-            raw = json.loads(line)
             found.add((date.fromisoformat(raw["day"]), str(raw["report"])))
         except (ValueError, KeyError, TypeError):
             # A line cut short by a crash. The report it named is simply asked for once more.

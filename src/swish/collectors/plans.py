@@ -28,7 +28,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from swish.archive import Pull
 from swish.collectors.errors import CollectorError
-from swish.common import Paths, add_lines, write_whole
+from swish.common import Paths, add_lines, json_line, write_whole
 
 PLAN_SUFFIX = ".json"
 ATTEMPTS_SUFFIX = ".attempts.jsonl"
@@ -274,11 +274,13 @@ def write_plan(
         return plan
 
 
-def mark_complete(paths: Paths, day: date) -> None:
-    """Record that a run found the day's plan settled and every pull at its final status."""
+def mark_complete(paths: Paths, looked_at: DayPlan) -> None:
+    """Record that a run found a day's plan settled and every pull at its final status. ``looked_at`` is
+    the plan as the run read it. If another run has added a pull to the day since, it isn't marked."""
+    judged = {pull.pull_id for pull in looked_at.pulls}
     with _locked(paths):
-        plan = read_plan(paths, day)
-        if plan is not None and not plan.complete:
+        plan = read_plan(paths, looked_at.day)
+        if plan is not None and not plan.complete and all(pull.pull_id in judged for pull in plan.pulls):
             _write(paths, plan.model_copy(update={"complete": True}))
 
 
@@ -293,18 +295,24 @@ def record_attempt(paths: Paths, day: date, attempt: Attempt) -> None:
 
 
 def _attempt_in(line: str) -> Attempt | None:
-    """The try a line of an attempts file records, or None.
+    """The try a line of an attempts file records, or None."""
+    found = json_line(line)
+    try:
+        return Attempt.model_validate(found) if found is not None else None
+    except ValidationError:
+        return None
 
-    A program that lost power can leave half a line, and the next one used to add its own straight after
-    it. So when a line can't be read whole, what starts at a later brace may still be a whole try.
-    """
-    start = line.find("{")
-    while start >= 0:
-        try:
-            return Attempt.model_validate_json(line[start:])
-        except ValidationError:
-            start = line.find("{", start + 1)
-    return None
+
+def said_absent(paths: Paths, since: date) -> Iterator[tuple[PlannedPull, Attempt]]:
+    """Every try since a day at which a source said it has no such file, with the pull it was for. Such an
+    answer leaves no copy in the archive, so these files are the only record of it."""
+    for day in days(paths):
+        if day < since:
+            continue
+        told = [each for tries in read_attempts(paths, day).values() for each in tries if each.absent]
+        plan = read_plan(paths, day) if told else None
+        pulls = {pull.pull_id: pull for pull in plan.pulls} if plan is not None else {}
+        yield from ((pulls[each.pull_id], each) for each in told if each.pull_id in pulls)
 
 
 def read_attempts(paths: Paths, day: date) -> dict[int, list[Attempt]]:
