@@ -317,9 +317,10 @@ def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     copy_archive(runtime, now)
     there = place.exports / made.folder.name
     staged = there.with_name(there.name + ".new")
-    # Also what the copy of another week left when it was stopped.
+    # Also what the copy of another week left when it was stopped. A file there isn't one of these copies.
     for left in place.exports.glob("*.new"):
-        shutil.rmtree(left)
+        if left.is_dir():
+            shutil.rmtree(left)
     shutil.copytree(made.folder, staged)
     files.put_in_place(staged, there)
     seeds = sorted(paths.seeds_dir.glob("*.csv"))

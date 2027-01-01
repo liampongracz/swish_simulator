@@ -669,5 +669,8 @@ def test_a_backup_folder_inside_the_home_is_refused(home: Path, repository: Path
 def test_what_a_stopped_weekly_copy_left_goes_with_the_next(runtime: Runtime, target: Path) -> None:
     left = target / "test" / "exports" / f"{DAY - timedelta(weeks=1)}.new"
     an_export(left)
+    # A file of such a name was put there by someone else, and doesn't stop the copy.
+    another = left.with_name("notes.new")
+    another.write_text("Not an export.")
     assert swish(runtime, "backup", "weekly").exit_code == 0
-    assert not left.exists()
+    assert not left.exists() and another.exists()

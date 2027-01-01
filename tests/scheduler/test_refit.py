@@ -16,6 +16,7 @@ from swish.db import refresh_working_copy, visit
 from swish.features import read_registry, week_folder
 from swish.scheduler import cli as scheduler_cli
 from swish.scheduler import projection_runs, queue, refit, request_runs
+from swish.simulator.league import kept_rates
 from swish.simulator.rates import stand_in
 from tests.helpers import FakeClock
 from tests.scheduler.run_helpers import EARLY, LATE, StandIns, at, game_day
@@ -99,11 +100,14 @@ def test_rates_that_are_kept_are_read_with_no_database_opened(
     file = runtime.paths.league_rates_file(2025, "regular")
     file.parent.mkdir(parents=True)
     file.write_text(stand_in().written())
+    # A stand-in is asked all the same.
+    pieces = StandIns(FakeClock(at(10)))
+    refit.league_rates(runtime.paths, pieces.rates, 2025)
+    assert [season for season, *_ in pieces.counted] == [2025]
+
     for name in ("read_copy", "visit"):
         monkeypatch.setattr(refit, name, lambda *_: pytest.fail("A database was opened."))
-    pieces = StandIns(FakeClock(at(10)))
-    assert refit.league_rates(runtime.paths, pieces.rates, 2025) == stand_in()
-    assert pieces.counted == []
+    assert refit.league_rates(runtime.paths, kept_rates, 2025) == stand_in()
 
 
 def test_the_database_is_free_while_the_weeks_fits_are_worked_out(runtime: Runtime) -> None:
