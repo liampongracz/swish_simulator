@@ -175,14 +175,15 @@ def test_a_signal_that_did_not_arrive_is_tried_again_the_next_minute(
     game_day(monkeypatch)
     web = FakeWeb()
     web.down = True
-    assert pulse.game_day_pulse(runtime, NOON, web) == (
+    with pytest.raises(pulse.SignalError) as failed:
+        pulse.game_day_pulse(runtime, NOON, web)
+    assert str(failed.value) == (
         "The game-day signal didn't arrive: healthchecks.io gave no answer (ConnectionError)."
     )
     web.down = False
     web.answers["hc-ping"] = 503
-    assert pulse.game_day_pulse(runtime, NOON + MINUTE, web) == (
-        "The game-day signal didn't arrive: healthchecks.io answered 503."
-    )
+    with pytest.raises(pulse.SignalError, match=r"signal didn't arrive: healthchecks.io answered 503\."):
+        pulse.game_day_pulse(runtime, NOON + MINUTE, web)
     web.answers.clear()
     assert pulse.game_day_pulse(runtime, NOON + 2 * MINUTE, web) == "Sent the game-day signal."
     assert pulse.game_day_pulse(runtime, NOON + 3 * MINUTE, web) is None
@@ -199,12 +200,30 @@ def test_the_check_is_left_running_without_an_api_key_and_a_pause_that_failed_is
     assert web.posts == []
 
     web.answers["/pause"] = 401
-    assert pulse.game_day_pulse(runtime, LAST_TIP + MINUTE, web) == (
-        "The game-day check wasn't paused: healthchecks.io answered 401."
-    )
+    with pytest.raises(pulse.SignalError, match=r"check wasn't paused: healthchecks.io answered 401\."):
+        pulse.game_day_pulse(runtime, LAST_TIP + MINUTE, web)
     web.answers.clear()
     assert pulse.game_day_pulse(runtime, LAST_TIP + 2 * MINUTE, web) is not None
     assert pulse.game_day_pulse(runtime, LAST_TIP + 3 * MINUTE, web) is None
+    assert len(web.posts) == 2
+
+
+def test_a_check_paused_too_early_is_paused_again_after_the_tip_that_was_moved(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    web = FakeWeb()
+    paused = "The last tip has passed, so the game-day check is paused until tomorrow's first signal."
+    assert pulse.game_day_pulse(runtime, LAST_TIP, web) == "Sent the game-day signal."
+    assert pulse.game_day_pulse(runtime, LAST_TIP + MINUTE, web) == paused
+    assert pulse.read(runtime.paths).paused_for == DAY
+
+    # A game of the day is moved to half an hour later, and the signals go on for it.
+    game_day(monkeypatch, LAST_TIP + 30 * MINUTE)
+    assert pulse.game_day_pulse(runtime, LAST_TIP + 5 * MINUTE, web) == "Sent the game-day signal."
+    # The signal started the check again, so the check isn't paused any more.
+    assert pulse.read(runtime.paths).paused_for is None
+    assert pulse.game_day_pulse(runtime, LAST_TIP + 31 * MINUTE, web) == paused
     assert len(web.posts) == 2
 
 

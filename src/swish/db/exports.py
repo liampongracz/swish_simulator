@@ -178,6 +178,39 @@ def newest_export(folder: Path) -> Export | None:
     return None
 
 
+def _is_whole(folder: Path) -> bool:
+    """Whether a dated folder holds a whole export. One that iCloud Drive has taken off this Mac was whole
+    when it was copied, and is not read here, since that would bring it back."""
+    if files.count_only_in_icloud(folder):
+        return True
+    try:
+        read_export(folder)
+    except ExportError:
+        return False
+    return True
+
+
+def delete_old_exports(folder: Path, keep: int) -> int:
+    """Delete all but the exports of the newest ``keep`` days in ``folder``. Returns how many went.
+
+    Only a day with a whole export counts, so that broken ones can't push the last good one out. A broken
+    one that is newer than the oldest export kept stays for a person to look at. One that was moved aside
+    for a new one goes once the new one of its day is whole.
+    """
+    if not folder.is_dir():
+        return 0
+    dated = [(*filed, each) for each in folder.iterdir() if each.is_dir() and (filed := _filed_under(each))]
+    whole = {(day, in_place) for day, in_place, each in dated if _is_whole(each)}
+    days = sorted({day for day, _ in whole}, reverse=True)
+    oldest = days[keep - 1] if len(days) >= keep else date.min
+    deleted = 0
+    for day, in_place, each in dated:
+        if day < oldest or (not in_place and (day, True) in whole):
+            shutil.rmtree(each)
+            deleted += 1
+    return deleted
+
+
 def import_schemas(paths: Paths, export: Export) -> None:
     """Fill this environment's database from an export, replacing what its exported tables hold.
 

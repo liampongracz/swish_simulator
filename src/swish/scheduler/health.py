@@ -33,18 +33,23 @@ longer holds, and more files at once than the daily run takes on.
 
 import json
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
+
+import duckdb
 
 from swish.collectors import audit, credits, gaps, planner, plans
 from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
 from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files, write_whole
-from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
-from swish.features import read_registry
-from swish.features.known import refit_day
+from swish.db import LONG_WAIT_SECONDS, read_snapshot, transaction, visit, visit_log
+from swish.features import read_registry, refit_day
 from swish.parsers import standing as parsers
 from swish.scheduler import backup, lanes, queries, queue, refit, run_log
 
@@ -144,11 +149,43 @@ def _by_parser(counts: dict[str, int]) -> str:
     return ", ".join(f"{name} {count:,}" for name, count in sorted(counts.items()))
 
 
+class _Copy:
+    """What the items of one summary read from the database: one copy of it, made when the first of them
+    asks, so that a summary takes one short turn at the database and not one for each item. Where the
+    parsers stand is worked out once as well, for the two items that say it."""
+
+    def __init__(self, runtime: Runtime, opened: ExitStack) -> None:
+        self.runtime = runtime
+        self.opened = opened
+        self.standing: parsers.Standing | None = None
+
+    @cached_property
+    def db(self) -> duckdb.DuckDBPyConnection:
+        return self.opened.enter_context(read_snapshot(self.runtime.paths))
+
+
+# The copy that the summary being worked out reads.
+_copy: ContextVar[_Copy | None] = ContextVar("the summary's copy of the database", default=None)
+
+
+@contextmanager
+def _reading(runtime: Runtime) -> Iterator[_Copy]:
+    """The summary's copy of the database, or one of its own for an item that is worked out alone."""
+    if (shared := _copy.get()) is not None:
+        yield shared
+        return
+    with ExitStack() as opened:
+        yield _Copy(runtime, opened)
+
+
 def _parsers(runtime: Runtime, now: datetime) -> parsers.Standing | None:
     """Where the parsers stand. None in a home whose database hasn't been made yet."""
     if not runtime.paths.database_file.exists():
         return None
-    return parsers.standing(runtime.paths, runtime.settings.parsers.versions, now)
+    with _reading(runtime) as copy:
+        if copy.standing is None:
+            copy.standing = parsers.standing(copy.db, runtime.settings.parsers.versions, now)
+        return copy.standing
 
 
 def game_loads(runtime: Runtime, day: date, now: datetime) -> Item:
@@ -325,8 +362,8 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
         return Item("runs", "ok", {"day": str(yesterday)})
     start = datetime.combine(yesterday, datetime.min.time(), tzinfo=EASTERN)
     end = datetime.combine(day, datetime.min.time(), tzinfo=EASTERN)
-    with visit(runtime.paths) as db:
-        found = db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
+    with _reading(runtime) as copy:
+        found = copy.db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
     families: dict[str, Counter[str]] = {"scored": Counter(), "news": Counter(), "what_if": Counter()}
     longest = {"scored": 0.0, "news": 0.0, "what_if": 0.0}
     for family, status, count, waited in found:
@@ -367,18 +404,20 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
 
 
 def fitted_model(runtime: Runtime, day: date, now: datetime) -> Item:
-    """The week's fits: the version that last passed the Monday check, and whether it is this
-    week's. On a Monday the check comes after this summary, so last week's still counts."""
+    """The week's fits: the version that last passed the Monday check, and whether it is that of the
+    summary's week. On a Monday the check comes after this summary, so last week's still counts. A
+    summary worked out days later may find a later week's, which is as good."""
     if not runtime.paths.database_file.exists():
         return Item("model", "ok", {})
     feature_set = read_registry(runtime.settings.features).feature_set_id
-    monday = refit_day(now)
-    with visit(runtime.paths) as db:
-        active = refit.active_version(db)
-    current = [refit.version_of(feature_set, monday)]
-    if day == monday:
-        current.append(refit.version_of(feature_set, monday - timedelta(weeks=1)))
-    value = {"active": active, "wanted": current[0], "checked_by": refit.REFIT_JOB}
+    monday = day - timedelta(days=day.weekday())
+    with _reading(runtime) as copy:
+        active = refit.active_version(copy.db)
+    wanted = refit.version_of(feature_set, monday)
+    since = monday - timedelta(weeks=1) if day == monday else monday
+    weeks = max((refit_day(now) - since).days // 7, 0)
+    current = [refit.version_of(feature_set, since + timedelta(weeks=n)) for n in range(weeks + 1)]
+    value = {"active": active, "wanted": wanted, "checked_by": refit.REFIT_JOB}
     if refit.REFIT_JOB not in runtime.settings.jobs.jobs or active in current:
         return Item("model", "ok", value)
     have = f"The last that did are {active}." if active else "None has yet."
@@ -606,7 +645,8 @@ def disk(runtime: Runtime, day: date, now: datetime) -> Item:
         "database_gb": round(database / 1e9, 2),
     }
     if free < least:
-        return Item("disk", "fail", value, f"{free:.0f} GB of disk is free, under the {least} GB needed.")
+        # Rounded down, so that it is never said to be the very number it is under.
+        return Item("disk", "fail", value, f"{int(free)} GB of disk is free, under the {least} GB needed.")
     return Item("disk", "ok", value)
 
 
@@ -680,12 +720,18 @@ _ITEM_NAMES = {
 def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:
     """Every item of the day's summary. An item that can't be worked out is a failed item saying so."""
     found = []
-    for work in ITEMS:
+    with ExitStack() as opened:
+        token = _copy.set(_Copy(runtime, opened))
         try:
-            found.append(work(runtime, day, now))
-        except Exception as error:
-            name = _ITEM_NAMES.get(work.__name__, work.__name__)
-            found.append(Item(name, "fail", {}, f"The {name} check broke: {type(error).__name__}: {error}"))
+            for work in ITEMS:
+                try:
+                    found.append(work(runtime, day, now))
+                except Exception as error:
+                    name = _ITEM_NAMES.get(work.__name__, work.__name__)
+                    broke = f"The {name} check broke: {type(error).__name__}: {error}"
+                    found.append(Item(name, "fail", {}, broke))
+        finally:
+            _copy.reset(token)
     return found
 
 

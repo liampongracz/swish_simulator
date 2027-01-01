@@ -53,6 +53,16 @@ def _lane_names(runtime: Runtime, names: list[str] | None, default: tuple[Lane, 
     return [cast(Lane, name) for name in names] if names else list(default)
 
 
+def _day(text: str) -> date:
+    """A day that was typed, as every command takes one."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise lanes.SchedulerError(
+            f'"{text}" isn\'t a day swish can read. Write it like 2026-12-08.'
+        ) from None
+
+
 def _run_summary(run: Run) -> str:
     target = f" for {run.target.isoformat()}" if run.target is not None else ""
     more = f": {run.message}" if run.message else ""
@@ -319,7 +329,7 @@ def morning_message(
     runtime: Runtime = context.obj
     now = new_clock().now()
     today = now.astimezone(EASTERN).date()
-    if day is not None and date.fromisoformat(day) != today:
+    if day is not None and _day(day) != today:
         typer.echo(f"The morning message for {day} is not sent late.")
         report_run(message="not sent: its day has passed")
         return
@@ -350,7 +360,7 @@ def health_command(
     """Work out the day's health summary, keep it and print it. The morning chain's check step."""
     runtime: Runtime = context.obj
     now = new_clock().now()
-    target = date.fromisoformat(day) if day is not None else now.astimezone(EASTERN).date()
+    target = _day(day) if day is not None else now.astimezone(EASTERN).date()
     items = health.summarize(runtime, target, now)
     health.write(runtime.paths, target, items, now)
     typer.echo(f"Health summary for {target}")
@@ -366,7 +376,8 @@ def health_command(
 
 def pulse_command(context: typer.Context) -> None:
     """Send the game-day signal to healthchecks.io if one is due, and pause its check after the last
-    tip. The fetch lane runs this every minute."""
+    tip. The fetch lane runs this every minute. It fails when either couldn't be done, so that the run log
+    says so, and the watch job once it has gone on for a while."""
     runtime: Runtime = context.obj
     did = pulse.game_day_pulse(runtime, new_clock().now(), web())
     typer.echo(did or "No signal is due.")
@@ -515,7 +526,7 @@ def backup_status(context: typer.Context) -> None:
         typer.echo(f"Target: not set. Add a [backup] table with `target` to {runtime.paths.settings_file}.")
     else:
         why = backup.missing(place)
-        typer.echo(f"Target: {place.folder}" + (f" (not there now: {why})" if why else ""))
+        typer.echo(f"Target: {place.folder}" + (f" (can't be used now: {why})" if why else ""))
     typer.echo(f"Archive last copied: {_age(now, state.archive_at)}")
     if state.archive_at is not None:
         typer.echo(f"  The backup then held {state.archive_files:,} archive files.")
@@ -601,11 +612,9 @@ def tidy_command(context: typer.Context) -> None:
     if done.problems:
         for problem in done.problems:
             typer.echo(problem, err=True)
-        typer.echo(
-            f"{len(done.problems)} problems in the archive. `uv run swish live archive check` lists them.",
-            err=True,
-        )
-        report_run(message=f"{len(done.problems)} problems in the archive")
+        found = "1 problem" if len(done.problems) == 1 else f"{len(done.problems)} problems"
+        typer.echo(f"{found}. `uv run swish live archive check` lists those of the archive again.", err=True)
+        report_run(message=f"{found}. {done.problems[0]}")
         raise typer.Exit(1)
     deleted = done.log_days_deleted + done.exports_deleted + done.runs_deleted + done.drafts_deleted
     report_run(rows=deleted, message=words)

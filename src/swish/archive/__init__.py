@@ -8,7 +8,7 @@ from swish.archive.check import CheckReport, check_files
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError, PendingError
 from swish.archive.layout import game_label
-from swish.archive.manifest import SyncReport, load_pending, sync
+from swish.archive.manifest import SyncReport, load_pending, path_in_manifest, sync
 from swish.archive.reader import (
     companion_of,
     file_of,
@@ -42,6 +42,7 @@ __all__ = [
     "game_label",
     "load_pending",
     "newest",
+    "path_in_manifest",
     "problem_with",
     "read_companion",
     "read_content",

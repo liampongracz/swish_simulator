@@ -122,7 +122,8 @@ stand_by_seconds = 50
 #   retry_after_seconds   a job that failed is tried again after each of these waits. After the last
 #                         it is left for the next morning
 #   catch_up_days         after days asleep, a daily job is run for each day it missed, oldest first,
-#                         this many days back at most
+#                         this many days back at most. 6 or more while a weekly job waits for one
+#                         that runs every day, since the weekly job is due until its day comes again
 [daily]
 retry_after_seconds = [300, 900, 3600]
 catch_up_days = 7

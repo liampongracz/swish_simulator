@@ -48,13 +48,19 @@ def last_timed_pull(runtime: Runtime, now: datetime) -> datetime | None:
     return max((pull.expires_at for pull in plan.pulls if pull.timed and pull.expires_at), default=None)
 
 
+def _wake_on_the_day_of(runtime: Runtime, moment: datetime) -> datetime:
+    """The morning wake of the day that ``moment`` falls on where the laptop is. The wake time is set in
+    the laptop's own time zone, which is the one pmset uses."""
+    local = moment.astimezone()
+    wake_at = time.fromisoformat(runtime.settings.jobs.laptop.wake_at)
+    return datetime.combine(local.date(), wake_at, tzinfo=local.tzinfo)
+
+
 def reason_to_hold(runtime: Runtime, now: datetime) -> str | None:
     """Why the laptop should be awake now, in words for a person. None if it may sleep."""
     laptop = runtime.settings.jobs.laptop
-    # The wake time is set in the laptop's own time zone, which is the one pmset uses.
-    local = now.astimezone()
-    woke = datetime.combine(local.date(), time.fromisoformat(laptop.wake_at), tzinfo=local.tzinfo)
-    if woke <= local < woke + timedelta(minutes=laptop.awake_after_wake_minutes):
+    woke = _wake_on_the_day_of(runtime, now)
+    if woke <= now < woke + timedelta(minutes=laptop.awake_after_wake_minutes):
         return f"it woke at {laptop.wake_at} for the morning's work"
 
     last = last_timed_pull(runtime, now)
@@ -62,10 +68,10 @@ def reason_to_hold(runtime: Runtime, now: datetime) -> str | None:
         until = last + timedelta(minutes=laptop.awake_after_last_pull_minutes)
         if now < until:
             return f"today has games, and the last timed pull runs out at {until.astimezone():%H:%M}"
-    return _turn_to_come(runtime, now, woke)
+    return _turn_to_come(runtime, now)
 
 
-def _turn_to_come(runtime: Runtime, now: datetime, woke: datetime) -> str | None:
+def _turn_to_come(runtime: Runtime, now: datetime) -> str | None:
     """The daily job the laptop has to be awake for next, in words. None when there is none.
 
     A paused lane's jobs hold nothing, since they aren't started however long the laptop waits."""
@@ -83,6 +89,9 @@ def _turn_to_come(runtime: Runtime, now: datetime, woke: datetime) -> str | None
     for name in jobs.laptop.awake_for:
         job = jobs.jobs[name]
         due_at = due.due_time(job, today)
+        # The wake of the job's own day. West of Eastern the job's day begins the evening before, and the
+        # wake of that evening's day is long past, so with it the laptop would be held all night.
+        woke = _wake_on_the_day_of(runtime, due_at)
         if woke <= now < due_at and due.runs_on(job, today) and not is_paused(runtime.paths, job.lane):
             return f"{name} is due at {due_at.astimezone():%H:%M}"
     return None

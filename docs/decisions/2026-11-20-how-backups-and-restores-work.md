@@ -87,7 +87,8 @@ of the code.
 - The seed tables are noted in the manifest and not exported. They are loaded from the seed files and
   must then match, which checks the seed files in the backup too.
 - The export is written to the data folder first, so a Monday without the drive still has its export
-  and the next daily copy doesn't need it. Eight are kept, here and in the backup.
+  and the next daily copy doesn't need it. Eight are kept, here and in the backup. Only whole ones count
+  (after review): eight that were cut short would otherwise have pushed out the last good one.
 
 ## A restore proves itself
 

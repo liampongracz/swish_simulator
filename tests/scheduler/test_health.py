@@ -20,10 +20,11 @@ from swish.collectors.fetcher import Fetcher
 from swish.collectors.gaps import Gaps
 from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import games, schedule
-from swish.common import LANES, GapSettings, Runtime, files
-from swish.db import migrate, visit, visit_log
+from swish.common import LANES, GapSettings, Paths, Runtime, files
+from swish.db import migrate, read_snapshot, visit, visit_log
 from swish.features import read_registry
 from swish.parsers import cli as parsers_cli
+from swish.parsers import standing as parsers_standing
 from swish.scheduler import health, lanes, queries, queue, refit, run_log
 from swish.scheduler.health import Item
 from tests.collectors.helpers import SETTINGS, SavedResponses, a_gap
@@ -676,6 +677,47 @@ def test_the_runs_item_counts_yesterdays_queue(home: Path) -> None:
     assert failed.value["longest_wait_seconds"] == 0
 
 
+def test_the_runs_item_says_how_long_a_run_waited_to_start(home: Path) -> None:
+    """From when it was due until its run began. Each kind has a limit of its own in the jobs file."""
+    runtime = game_day(home)
+    alerts = runtime.settings.jobs.alerts
+    morning_after, day = at(6) + timedelta(days=1), run_helpers.DAY + timedelta(days=1)
+
+    def made(kind: str, due: datetime, minutes: float) -> None:
+        with visit(runtime.paths) as db:
+            if kind == queue.NEWS:
+                queue.enqueue_news(db, EARLY, queue.LINEUPS, due)
+            else:
+                queue.enqueue_scored(db, EARLY, kind, due, due, due)
+            request = queue.claim_next(db, due)
+            assert request is not None
+            started = due + timedelta(minutes=minutes)
+            run_id = f"run_{request.request_id}"
+            db.execute(
+                "INSERT INTO output.projection_runs"
+                " (run_id, game_id, run_type, cutoff_at, run_at, feature_set_id, n_sims, seed, stage,"
+                " context_hash, runtime_seconds, checks_passed, checks)"
+                " VALUES (?, ?, 'live', ?, ?, 'fs_test', 1, 1, 'stint', 'hash', 1, true, '{}')",
+                [run_id, EARLY, due, started],
+            )
+            queue.finish(db, request.request_id, queue.DONE, started + MINUTE, run_id=run_id)
+
+    made("morning", at(10), alerts.scored_wait_minutes)
+    made(queue.NEWS, at(12), alerts.queue_wait_minutes)
+    in_time = health.run_queue(runtime, day, morning_after)
+    assert (in_time.status, in_time.message) == ("ok", None)
+    assert in_time.value["longest_scored_wait_seconds"] == alerts.scored_wait_minutes * 60
+
+    made("afternoon", at(17), alerts.scored_wait_minutes + 1)
+    made(queue.NEWS, at(18), alerts.queue_wait_minutes + 2)
+    late = health.run_queue(runtime, day, morning_after)
+    assert (late.status, late.message) == (
+        "warn",
+        f"Yesterday a scored run waited {alerts.scored_wait_minutes + 1:.0f} minutes to start and a news "
+        f"run waited {alerts.queue_wait_minutes + 2:.0f} minutes to start.",
+    )
+
+
 def test_the_model_item_says_whether_the_weeks_fits_passed_their_check(home: Path) -> None:
     plain = game_day(home)
     # Without the refit job on the list there is nothing to have passed.
@@ -708,6 +750,41 @@ def test_the_model_item_says_whether_the_weeks_fits_passed_their_check(home: Pat
     assert health.fitted_model(runtime, date(2026, 12, 14), monday_morning).status == "ok"
     activate(date(2026, 12, 14))
     assert health.fitted_model(runtime, date(2026, 12, 18), at(7)).status == "ok"
+    # Sunday's summary, made up on the Monday after, is held to Sunday's week and not to the new one, whose
+    # check is still to come.
+    monday_after = at(7) + timedelta(days=3)
+    assert health.fitted_model(runtime, date(2026, 12, 20), monday_after).status == "ok"
+    assert health.fitted_model(runtime, date(2026, 12, 22), monday_after + timedelta(days=1)).status == "warn"
+    # Made up later still, when the new week's have passed, it has nothing to warn of either.
+    activate(date(2026, 12, 21))
+    assert health.fitted_model(runtime, date(2026, 12, 20), monday_after + timedelta(days=1)).status == "ok"
+
+
+def test_a_summary_takes_one_turn_at_the_database_and_reads_a_copy(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The items take a while over every file of the manifest, and the react lane waits for the database."""
+    runtime = game_day(home)
+    alone = [health.game_loads(runtime, DAY, SEVEN), health.waiting_names(runtime, DAY, SEVEN)]
+    turns, looks = [], []
+    standing = parsers_standing.standing
+
+    def one_copy(paths: Paths) -> Any:
+        turns.append(paths)
+        return read_snapshot(paths)
+
+    def free(db: Any, *given: Any) -> Any:
+        with visit(runtime.paths, timeout=0):
+            looks.append(given)
+        return standing(db, *given)
+
+    monkeypatch.setattr(health, "read_snapshot", one_copy)
+    monkeypatch.setattr(parsers_standing, "standing", free)
+    monkeypatch.setattr(health, "visit", lambda *_: pytest.fail("The summary held the live database."))
+    items = {item.item: item for item in health.summarize(runtime, DAY, SEVEN)}
+    assert (len(turns), len(looks)) == (1, 1)
+    assert [items["games"], items["names"]] == alone
+    assert not [item for item in items.values() if "check broke" in (item.message or "")]
 
 
 def _drift_file(runtime: Runtime, day: date, *checks: dict[str, Any]) -> None:

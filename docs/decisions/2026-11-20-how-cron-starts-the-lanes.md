@@ -51,7 +51,8 @@ sleeping instead.
   slept before the third try and no plan was ever made, so the whole game day was missed. And on a day
   without games it slept before the morning message of 7:30, which is always meant to be sent.
   `awake_for` names that message and the afternoon's collect run. With the second, the laptop stays
-  awake until about 1 PM on a day without games.
+  awake until about 1 PM on a day without games. It is held for them from the wake of the job's own
+  day where the laptop is, so one taken west of Eastern still sleeps at night (after review).
 - Nothing is left running to be stopped, and a crash can't leave the laptop awake for good.
 - A lane that is running a daily job holds the laptop until its program ends, so the morning chain
   isn't cut off when the 20 minutes are up.

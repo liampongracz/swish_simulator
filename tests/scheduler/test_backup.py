@@ -20,7 +20,7 @@ from swish.scheduler import cli as scheduler_cli
 from swish.scheduler.backup import BackupError
 from tests.archive.helpers import game_pull, json_reply
 from tests.helpers import FakeClock, git, repo_paths
-from tests.scheduler.helpers import DAY, eastern
+from tests.scheduler.helpers import DAY, an_export, eastern
 
 SEVEN = eastern(7, 0)
 ENDPOINTS = ("playbyplayv3", "gamerotation", "boxscoretraditionalv3")
@@ -528,6 +528,15 @@ def test_a_restore_goes_only_to_a_new_or_empty_folder_outside_the_home(
 
     with pytest.raises(BackupError, match="A restore goes to a folder of its own"):
         backup.restore(runtime, home / "restored")
+    # A restore inside the backup would be copied and pruned with it.
+    with pytest.raises(BackupError, match="is inside the backup itself"):
+        backup.restore(runtime, target / "restored")
+    assert not (target / "restored").exists()
+    file = tmp_path / "restored.txt"
+    file.write_text("mine")
+    with pytest.raises(BackupError, match=r"is a file\. A restore goes to a new or empty folder"):
+        backup.restore(runtime, file)
+    assert file.read_text() == "mine"
     full = tmp_path / "full"
     full.mkdir()
     (full / "notes.txt").write_text("mine")
@@ -571,10 +580,8 @@ def test_the_health_summary_reports_the_age_of_the_backup(
 def test_old_exports_are_pruned_here_and_in_the_backup(runtime: Runtime, target: Path) -> None:
     there = target / "test" / "exports"
     for week in range(10):
-        day = DAY - timedelta(weeks=week)
         for folder in (runtime.paths.exports, there):
-            (folder / str(day)).mkdir(parents=True)
-            (folder / str(day) / "manifest.json").write_text("{}")
+            an_export(folder / str(DAY - timedelta(weeks=week)))
     (runtime.paths.exports / "notes").mkdir()
 
     assert backup.prune_exports(runtime) == 4
@@ -582,3 +589,85 @@ def test_old_exports_are_pruned_here_and_in_the_backup(runtime: Runtime, target:
     kept = sorted(str(DAY - timedelta(weeks=week)) for week in range(8))
     assert sorted(each.name for each in there.iterdir()) == kept
     assert sorted(each.name for each in runtime.paths.exports.iterdir()) == [*kept, "notes"]
+    assert backup.prune_exports(runtime) == 0
+
+
+def test_an_export_that_is_not_whole_does_not_push_out_one_that_is(runtime: Runtime, target: Path) -> None:
+    there = target / "test" / "exports"
+    days = [str(DAY - timedelta(weeks=week)) for week in range(12)]
+    # The newest three are broken. Eight whole ones stand behind them, and then a broken one.
+    for number, day in enumerate(days):
+        an_export(there / day, whole=number not in (0, 1, 2, 11))
+    # One that was moved aside while its day's new one took its place, and one that is the last of its day.
+    an_export(there / f"{days[4]}.old")
+    an_export(there / f"{days[1]}.old")
+
+    assert backup.prune_exports(runtime) == 3
+
+    # What was moved aside from a broken export counts as its day's, so it takes the last whole one's place.
+    assert sorted(each.name for each in there.iterdir()) == sorted([*days[:10], f"{days[1]}.old"])
+
+
+def test_an_export_that_icloud_took_off_this_mac_counts_as_one_that_is_kept(
+    runtime: Runtime, target: Path
+) -> None:
+    there = target / "test" / "exports"
+    for week in range(10):
+        evict(an_export(there / str(DAY - timedelta(weeks=week))) / "manifest.json")
+    assert backup.prune_exports(runtime) == 2
+
+
+def test_a_copy_stopped_just_before_it_got_its_name_is_made_again(
+    runtime: Runtime, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive file is read-only, and so is the copy once it has its mode. It can't be written over."""
+    paths = runtime.paths
+    here = next(paths.archive.rglob("*.json.gz"))
+    there = target / "test" / "archive" / here.relative_to(paths.archive)
+    there.parent.mkdir(parents=True)
+    left = there.with_name(there.name + ".part")
+    shutil.copy2(here, left)
+    assert not left.stat().st_mode & 0o222
+
+    # The tests may run as root, whom no mode stops.
+    copyfile = shutil.copyfile
+
+    def as_a_user(source: Path, to: Path) -> Path:
+        if to.exists() and not to.stat().st_mode & 0o222:
+            raise PermissionError(errno.EACCES, "Permission denied", str(to))
+        return Path(copyfile(source, to))
+
+    monkeypatch.setattr(shutil, "copyfile", as_a_user)
+    backup.copy_archive(runtime, SEVEN)
+    assert files_in(target / "test" / "archive") == backed_up(paths.archive)
+
+    # One that fails there and then leaves nothing.
+    def full(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    there.unlink()
+    monkeypatch.setattr(shutil, "copystat", full)
+    with pytest.raises(OSError, match="No space left"):
+        backup.copy_archive(runtime, SEVEN)
+    assert not left.exists() and not there.exists()
+
+
+def test_a_backup_folder_inside_the_home_is_refused(home: Path, repository: Path, clock: FakeClock) -> None:
+    inside = home / "data" / "backup"
+    inside.mkdir(parents=True)
+    runtime = runtime_for(home, inside, repository)
+    migrate(runtime.paths)
+    daily = swish(runtime, "backup", "daily")
+    assert daily.exit_code == 0
+    assert "Nothing was backed up: the backup folder" in daily.output
+    assert "so losing one would lose both. Name a folder outside it." in daily.output
+    with pytest.raises(BackupError, match="losing one would lose both"):
+        backup.copy_archive(runtime, SEVEN)
+    assert list(inside.iterdir()) == []
+
+
+def test_what_a_stopped_weekly_copy_left_goes_with_the_next(runtime: Runtime, target: Path) -> None:
+    left = target / "test" / "exports" / f"{DAY - timedelta(weeks=1)}.new"
+    an_export(left)
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+    assert not left.exists()

@@ -29,7 +29,7 @@ from typing import Any
 
 import duckdb
 
-from swish.archive.manifest import path_in_manifest
+from swish.archive import path_in_manifest
 from swish.collectors import planner, plans
 from swish.common import EASTERN, Paths, Settings, runs, write_whole
 from swish.db import visit
@@ -217,7 +217,8 @@ def _seen(db: duckdb.DuckDBPyConnection, games: Sequence[Game]) -> dict[str, dic
 
 
 def update_finished(paths: Paths, day: date) -> datetime | None:
-    """When the morning update of a day finished, if it has."""
+    """When the morning update of a day last finished, if it has. A person may run it again later on, as
+    after a file that was corrected."""
     done = [
         run.finished_at
         for run in run_log.read(paths, since=day)
@@ -228,13 +229,14 @@ def update_finished(paths: Paths, day: date) -> datetime | None:
 
 def _ask_for_news(
     db: duckdb.DuckDBPyConnection,
-    paths: Paths,
     settings: Settings,
     games: Sequence[Game],
     state: dict[str, Any],
+    updated_at: datetime | None,
     now: datetime,
 ) -> list[Request]:
-    """Ask for a news run of each game that changed, and bring ``state`` up to date."""
+    """Ask for a news run of each game that changed, and bring ``state`` up to date. ``updated_at`` is
+    when the day's morning update last finished."""
     reasons: dict[str, str] = {}
     ids = [game.game_id for game in games]
 
@@ -258,16 +260,14 @@ def _ask_for_news(
     state["models"] = models
 
     # The morning update finished after a game was run in its day: that run read features from
-    # before last night's games.
-    day = planner.collecting_day(now, settings.collectors.daily)
-    if state.get("updated") != day.isoformat():
-        finished = update_finished(paths, day)
-        if finished is not None:
-            state["updated"] = day.isoformat()
-            start = planner.day_start(day, settings.collectors.daily)
-            late = db.execute(queries.GAMES_RUN_BETWEEN, [ids, start, finished]).fetchall() if ids else []
-            for (game_id,) in late:
-                reasons.setdefault(str(game_id), queue.FEATURES)
+    # before last night's games. By the time it finished, so that one run again by hand counts too.
+    if updated_at is not None and state.get("updated") != updated_at.isoformat():
+        state["updated"] = updated_at.isoformat()
+        day = planner.collecting_day(now, settings.collectors.daily)
+        start = planner.day_start(day, settings.collectors.daily)
+        late = db.execute(queries.GAMES_RUN_BETWEEN, [ids, start, updated_at]).fetchall() if ids else []
+        for (game_id,) in late:
+            reasons.setdefault(str(game_id), queue.FEATURES)
 
     return [queue.enqueue_news(db, game_id, reasons[game_id], now) for game_id in ids if game_id in reasons]
 
@@ -279,6 +279,7 @@ def request(paths: Paths, settings: Settings, now: datetime) -> Requested:
     state = read_state(paths)
     since = datetime.fromisoformat(state["since"]) if state.get("since") else now
     state["since"] = since.isoformat()
+    updated_at = update_finished(paths, planner.collecting_day(now, settings.collectors.daily))
     with visit(paths) as db:
         dropped = queue.drop_for_games_gone(db, now)
         found = db.execute(queries.GAMES_IN_VIEW, [now, now + timedelta(days=rules.news_days)]).fetchall()
@@ -288,7 +289,7 @@ def request(paths: Paths, settings: Settings, now: datetime) -> Requested:
         # same visit and the run lane never takes it.
         missed = queue.expire_late_scored(db, now, timedelta(minutes=rules.late_after_minutes))
         scored = [one for one in scored if one.request_id not in {late.request_id for late in missed}]
-        news = _ask_for_news(db, paths, settings, games, state, now)
+        news = _ask_for_news(db, settings, games, state, updated_at, now)
         queue.write_summary(paths, queue.summary(db, now))
     write_state(paths, state)
     return Requested(tuple(scored), tuple(news), tuple(missed), tuple(dropped))

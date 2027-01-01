@@ -48,6 +48,10 @@ morning. Built, that is:
 - A new set begins each time the job's time comes round. So a job that was given up on Tuesday is tried
   again on Wednesday morning for Tuesday, before Wednesday's own run, for as long as Tuesday is within
   `catch_up_days`.
+- A weekly job is due for the last time its day came, whatever `catch_up_days` says, and the run log is
+  read back that far. If it waits for a job that runs every day, `catch_up_days` must be 6 or more: after a
+  Monday asleep that job would otherwise not be run for the Monday, and the weekly one would wait until
+  the next. The jobs file is refused with fewer. (After review, F-031.)
 - A job that waits for one that was given up gets one line saying it was skipped, each day that happens.
   It is not skipped while the other job still has tries left.
 

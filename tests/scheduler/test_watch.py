@@ -70,7 +70,7 @@ def test_a_lane_that_cron_has_stopped_starting_is_found_after_five_minutes(runti
 
     (problem,) = watch.lane_stopped(runtime, NOON + MINUTE, book)
     assert (problem.key, problem.level) == ("lane_stopped/bulk", "now")
-    assert problem.message.startswith("Cron hasn't started the bulk lane for 6 minutes")
+    assert problem.message.startswith("Cron hasn't started the bulk lane since 11:55 AM, while")
     # A lane that has never started here has no crontab line yet, which is the doctor's to say.
     runtime.paths.lane_heartbeat_file("run").unlink()
     assert [each.key for each in watch.lane_stopped(runtime, NOON + MINUTE, book)] == ["lane_stopped/bulk"]
@@ -157,6 +157,48 @@ def test_a_job_due_every_minute_that_keeps_failing_is_found_after_fifteen_minute
         clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
         lanes.run_lane(runtime, clock, "fetch", runner=commands)
         assert bool(watched(runtime, book, clock.now())) is still, minutes
+
+
+def test_an_open_alert_of_a_failing_job_goes_on_naming_the_time_it_began(home: Path) -> None:
+    """An alert that changes is sent to the database, so one that changed each minute would be too."""
+    runtime = runtime_with(home, jobs_of({"load": minute("fetch", "load")}))
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+    commands.ends["load"] = 1
+    book = Book()
+    said = set()
+    for minutes in range(150):
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+        if watched(runtime, book, clock.now()):
+            said.add(book.open_alerts()[0].message)
+    (message,) = said
+    assert message.startswith("load has failed every time since 12:00 PM.")
+
+
+def test_the_game_day_signal_without_a_network_is_not_a_problem_of_its_own(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signal fails with the pulls. It works again at once when the network is back, and leaves no
+    line of that, so for three minutes it still looks as if it failed."""
+    runtime = with_keys(runtime_with(home, jobs_of({"pulse": minute("fetch", "pulse")})))
+    game_day(monkeypatch)
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+    commands.ends["pulse"] = 1
+    book = Book()
+    host(runtime, REPORTS, NOON - MINUTE)
+    levels = set()
+    for minutes in range(40):
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        down = minutes < 30
+        commands.ends["pulse"] = 1 if down else 0
+        for name in (REPORTS, STATS):
+            host(runtime, name, clock.now(), failures=minutes + 1 if down else 0)
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+        levels |= {level for key, level in watched(runtime, book, clock.now()) if key == "job_failing/pulse"}
+    assert levels == {"morning"}
+    assert "job_failing/pulse" not in {alert.key for alert in book.open_alerts()}
 
 
 def test_a_job_that_fails_now_and_then_is_not_called_failing(home: Path) -> None:
@@ -394,6 +436,25 @@ def test_a_host_stopped_for_three_hours_is_found_and_the_time_without_a_network_
     assert watched(runtime, book, eastern(18, 1)) == [("host_stopped/stats.nba.com", "now")]
 
 
+def test_a_short_time_without_a_network_does_not_start_a_hosts_three_hours_again(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch, last_tip=None)
+    book = Book()
+    host(runtime, REPORTS, eastern(9, 0))
+    host(runtime, STATS, eastern(9, 0), stopped_until=eastern(10, 0))
+    assert watched(runtime, book, eastern(9, 1)) == [("host_stopped/stats.nba.com", "log")]
+    # After two hours and 49 minutes the network is gone for ten.
+    host(runtime, STATS, eastern(11, 50), failures=1, stopped_until=eastern(10, 0))
+    host(runtime, REPORTS, eastern(11, 50), failures=1)
+    assert ("host_stopped/stats.nba.com", "morning") in watched(runtime, book, eastern(11, 51))
+    host(runtime, REPORTS, eastern(12, 0))
+    # Those ten are not counted, and all the others are.
+    assert watched(runtime, book, eastern(12, 0)) == [("host_stopped/stats.nba.com", "log")]
+    assert watched(runtime, book, eastern(12, 10)) == [("host_stopped/stats.nba.com", "log")]
+    assert watched(runtime, book, eastern(12, 11)) == [("host_stopped/stats.nba.com", "now")]
+
+
 def test_credits_under_the_reserve_and_a_full_disk_are_found(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -409,7 +470,8 @@ def test_credits_under_the_reserve_and_a_full_disk_are_found(
     runtime.paths.odds_credits_file.write_text(json.dumps(counts | {"remaining": reserve}))
     assert watch.credits_low(runtime, NOON, book) == []
 
-    monkeypatch.setattr(files, "free_gb", lambda folder: 19.3)
+    # Rounded to the nearest, 19.6 would be "20 GB, under the 20 GB".
+    monkeypatch.setattr(files, "free_gb", lambda folder: 19.6)
     (full,) = watch.disk_low(runtime, NOON, book)
     assert (full.key, full.level, full.message) == (
         "disk_low",

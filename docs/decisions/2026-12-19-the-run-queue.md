@@ -76,7 +76,8 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   run onto the new fits. A game not yet run waits for its morning run, so the Monday check at
   about 6 AM starts no run before the first cutoff (after review: it asked for every game within
   two days, 15 to 25 full runs at dawn that the morning runs then made again). A morning update
-  that finishes after a game was already run that day asks for it again (`features`).
+  that finishes after a game was already run that day asks for it again (`features`), and so does one that
+  a person runs again later in the day (after review).
 - **A news run of a game that hasn't changed is skipped.** The plan compared the context's hash
   with the last run's. That hash includes the cutoff, and one value, the age of the injury report
   in hours, moves with the clock, so the two hashes never match and nothing would ever be skipped.

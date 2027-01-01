@@ -177,7 +177,10 @@ def _append(file: Path, line: Started | Finished) -> None:
         size = os.fstat(handle).st_size
         if size and os.pread(handle, 1, size - 1) != b"\n":
             text = "\n" + text
-        os.write(handle, text.encode("utf-8"))
+        # A write to a drive that is nearly full may take only part of what it is given.
+        left = text.encode("utf-8")
+        while left:
+            left = left[os.write(handle, left) :]
     finally:
         os.close(handle)
 
@@ -237,6 +240,12 @@ def read(paths: Paths, since: date | None = None, unreadable: list[str] | None =
     for file in files(paths, since):
         runs.extend(read_file(file, unreadable))
     return sorted(runs, key=lambda run: (run.started_at, run.run_id))
+
+
+def last_file(paths: Paths, lane: Lane) -> Path | None:
+    """The newest file a lane has written to, however old it is."""
+    mine = [file for file in files(paths) if file.name.endswith(f".{lane}{_SUFFIX}")]
+    return mine[-1] if mine else None
 
 
 def first_day(paths: Paths, today: date, record: bool = True) -> date:

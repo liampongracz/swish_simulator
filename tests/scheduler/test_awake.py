@@ -2,6 +2,7 @@
 daily jobs that need it have had their turn."""
 
 import os
+import time
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -172,6 +173,48 @@ def test_it_is_held_every_day_until_the_jobs_it_is_told_to_stay_for_are_done(hom
     lanes.run_lane(runtime, clock, "bulk", runner=Commands(clock))
     clock.time = scheduler_time(5, 30, day=clock.now().date() + timedelta(days=1))
     assert held() is None
+
+
+def test_a_laptop_west_of_eastern_is_not_held_through_the_night(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Los Angeles the next Eastern day begins at 9 PM, when this morning's wake is long past."""
+    jobs = jobs_of(
+        {
+            "message": daily("react", "07:30", "message"),
+            "afternoon": {**daily("bulk", "13:00", "afternoon"), "catch_up": False},
+        }
+    )
+    told = jobs.laptop.model_copy(update={"wake_at": "05:55", "awake_for": ["message", "afternoon"]})
+    runtime = runtime_with(home, jobs.model_copy(update={"laptop": told}))
+    today = scheduler_time(0, 0).date()
+    run_log.first_day(runtime.paths, today)
+
+    with monkeypatch.context() as patched:
+        patched.setenv("TZ", "America/Los_Angeles")
+        time.tzset()
+        try:
+            reasons = {
+                at: awake.reason_to_hold(runtime, scheduler_time(*at, day=today))
+                # From 9:00 PM the evening before to 10:00 AM, where the laptop is.
+                for at in ((0, 0), (3, 0), (7, 29), (7, 30), (8, 55), (12, 59))
+            }
+            clock = FakeClock(scheduler_time(9, 15, day=today))
+            lanes.run_lane(runtime, clock, "react", runner=Commands(clock))
+            after = awake.reason_to_hold(runtime, clock.now())
+        finally:
+            patched.undo()
+            time.tzset()
+
+    assert list(reasons.values()) == [
+        None,
+        None,
+        None,
+        "message is due",
+        "it woke at 05:55 for the morning's work",
+        "message is due",
+    ]
+    assert after == "afternoon is due at 10:00"
 
 
 def test_the_repositorys_jobs_file_stays_awake_for_the_message_and_the_afternoons_run(home: Path) -> None:

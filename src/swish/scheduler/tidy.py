@@ -17,13 +17,14 @@ with no path, and so do its projections and its edges.
 """
 
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 
 from swish.archive import Archive, check_files, read_companion, sync
-from swish.common import EASTERN, Runtime
+from swish.common import EASTERN, Paths, Runtime
 from swish.db import transaction, visit
 from swish.scheduler import backup, queries
 from swish.simulator import RunRecord, SimulatorError, read_record
@@ -35,6 +36,7 @@ class Tidied:
     log_days_deleted: int = 0
     exports_deleted: int = 0
     files_checked: int = 0
+    # What is wrong in the archive, and each folder that should have gone and couldn't be deleted.
     problems: list[str] = field(default_factory=list)
     runs_deleted: int = 0
     drafts_deleted: int = 0
@@ -76,7 +78,10 @@ def _kept_runs(runtime: Runtime) -> list[tuple[Path, RunRecord]]:
 
 
 def old_runs(
-    runtime: Runtime, now: datetime, to_play: set[str], passed: set[str]
+    runtime: Runtime,
+    now: datetime,
+    to_play: set[str],
+    passed: set[str],
 ) -> list[tuple[Path, RunRecord]]:
     """The kept runs that have had their time: a what-if run older than a week, and a news run
     older than two days whose game isn't in ``to_play``, the games still to tip, or has a later live
@@ -110,42 +115,67 @@ def old_runs(
     return old
 
 
-def _delete_runs(runtime: Runtime, now: datetime) -> tuple[int, int]:
-    """Delete the runs that have had their time and the old draft overrides. Gives how many of each."""
+def _delete_folder(paths: Paths, folder: Path) -> str | None:
+    """Delete a folder and all that is in it. Gives what went wrong, or None. One that is already gone
+    is as good as deleted. One that can't be deleted stops nothing else, and next week's step finds it
+    again."""
+    try:
+        shutil.rmtree(paths.writable(folder))
+    except FileNotFoundError:
+        if folder.exists():
+            return f"{folder} changed while it was being deleted, and some of it is still there."
+    except OSError as error:
+        return f"{folder} couldn't be deleted: {error.strerror or error}"
+    return None
+
+
+def _delete_runs(runtime: Runtime, now: datetime) -> tuple[int, int, list[str]]:
+    """Delete the runs that have had their time and the old draft overrides. Gives how many of each,
+    and what went wrong."""
     paths = runtime.paths
     if not paths.database_file.exists():
         # A setup with no database yet has no runs and no overrides.
-        return 0, 0
+        return 0, 0, []
     before = now - timedelta(days=runtime.settings.jobs.tidy.keep_what_if_days)
     with visit(paths) as db:
         to_play = {str(game_id) for (game_id,) in db.execute(queries.GAMES_TO_PLAY, [now]).fetchall()}
         passed = {str(run_id) for (run_id,) in db.execute(queries.LIVE_RUNS_THAT_PASSED).fetchall()}
-        old = old_runs(runtime, now, to_play, passed)
-        with transaction(db):
-            # The rows first: a run with a path and no folder couldn't be priced again.
-            db.execute(queries.FORGET_RUN_FOLDERS, [[record.run_id for _, record in old]])
-            (drafts,) = db.execute(queries.COUNT_OLD_DRAFTS, [before]).fetchone() or (0,)
-            db.execute(queries.DELETE_OLD_DRAFTS, [before])
+    # Between the visits: a season has thousands of kept runs, and the record of each is read. A run made
+    # meanwhile is a new one, so it is never among the old.
+    old = old_runs(runtime, now, to_play, passed)
+    with visit(paths) as db, transaction(db):
+        # The rows first: a run with a path and no folder couldn't be priced again.
+        db.execute(queries.FORGET_RUN_FOLDERS, [[record.run_id for _, record in old]])
+        (drafts,) = db.execute(queries.COUNT_OLD_DRAFTS, [before]).fetchone() or (0,)
+        db.execute(queries.DELETE_OLD_DRAFTS, [before])
+    problems = []
     for folder, _ in old:
-        shutil.rmtree(paths.writable(folder))
-        # A game's folder goes with its last run.
-        if not any(folder.parent.iterdir()):
-            folder.parent.rmdir()
-    return len(old), int(drafts)
+        if (problem := _delete_folder(paths, folder)) is not None:
+            problems.append(problem)
+            continue
+        # A game's folder goes with its last run. One that isn't empty stays, as it does when a run is
+        # kept in it at this moment.
+        with suppress(OSError):
+            paths.writable(folder.parent).rmdir()
+    return len(old) - len(problems), int(drafts), problems
 
 
 def tidy(runtime: Runtime, now: datetime) -> Tidied:
     paths = runtime.paths
     days = old_log_days(runtime, now)
-    for day in days:
-        shutil.rmtree(paths.writable(paths.logs / day.isoformat()))
-    runs_deleted, drafts_deleted = _delete_runs(runtime, now)
+    left = [
+        problem
+        for day in days
+        if (problem := _delete_folder(paths, paths.logs / day.isoformat())) is not None
+    ]
+    log_days = len(days) - len(left)
+    runs_deleted, drafts_deleted, runs_left = _delete_runs(runtime, now)
     exports = backup.prune_exports(runtime)
     sample = runtime.settings.jobs.tidy.check_files
     # The check and the list both read every companion, and need to only once between them.
     read = cache(read_companion)
     report = check_files(paths, sample=sample, read=read) if sample else None
-    problems = list(report.problems) if report else []
+    problems = [*left, *runs_left, *(report.problems if report else [])]
     listed = 0
     # In dev the archive of record is live's, and `swish archive sync` reads it when a person asks.
     if paths.keeps_the_record and paths.database_file.exists():
@@ -154,7 +184,7 @@ def tidy(runtime: Runtime, now: datetime) -> Tidied:
         # Some of what is wrong is found by both, in the same words.
         problems = list(dict.fromkeys([*problems, *found.wrong]))
     return Tidied(
-        log_days_deleted=len(days),
+        log_days_deleted=log_days,
         exports_deleted=exports,
         files_checked=report.hashed if report else 0,
         problems=problems,

@@ -1,7 +1,9 @@
 """The two outside services the scheduler talks to: Pushover and healthchecks.io.
 
 Everything goes through one small ``Web`` so that a test can stand in for the network. An address or a
-key is never put in an error message or a log, because both services take their secret in the request.
+key is never put in an error message or a log, because both services take their secret in the request. For
+the same reason an answer that sends the request on to another address isn't followed: the keys would go
+there too. It counts as an answer that isn't a yes.
 """
 
 from collections.abc import Mapping
@@ -39,7 +41,7 @@ class RealWeb:
 
     def get(self, url: str, timeout: float = TIMEOUT_SECONDS) -> int:
         try:
-            return requests.get(url, timeout=timeout).status_code
+            return requests.get(url, timeout=timeout, allow_redirects=False).status_code
         except requests.RequestException as error:
             raise WebError(f"no answer ({type(error).__name__})") from None
 
@@ -51,7 +53,9 @@ class RealWeb:
         timeout: float = TIMEOUT_SECONDS,
     ) -> int:
         try:
-            return requests.post(url, data=data, headers=headers, timeout=timeout).status_code
+            return requests.post(
+                url, data=data, headers=headers, timeout=timeout, allow_redirects=False
+            ).status_code
         except requests.RequestException as error:
             raise WebError(f"no answer ({type(error).__name__})") from None
 

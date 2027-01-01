@@ -48,6 +48,8 @@ from swish.scheduler.run_log import Run
 WATCH_GAP = timedelta(minutes=2)
 # A job due every minute that has left no failure for this long has worked in between.
 _GAP = timedelta(minutes=3)
+# The jobs due every minute that reach outside the laptop, by the names the jobs file gives them.
+_NEED_THE_NETWORK = ("timed_pulls", "pulse")
 # A pricing that failed its checks is told of while it is this recent.
 PRICING_WINDOW = timedelta(hours=1)
 UNREACHABLE = "sources_unreachable"
@@ -74,12 +76,11 @@ def lane_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
         # A lane that has never started here is the doctor's to report: the crontab has no line for it.
         if beat is None or now - beat.at <= limit:
             continue
-        minutes = int((now - beat.at).total_seconds() // 60)
         found.append(
             Problem(
                 f"lane_stopped/{lane}",
                 "now",
-                f"Cron hasn't started the {lane} lane for {minutes} minutes, while the other lanes are "
+                f"Cron hasn't started the {lane} lane since {_clock(beat.at)}, while the other lanes are "
                 "starting. `uv run swish doctor` checks the crontab lines and `uv run swish cron "
                 "install` puts them back.",
             )
@@ -132,25 +133,32 @@ def _failing_since(runs: list[Run], now: datetime) -> datetime | None:
 
 def job_failing(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     jobs = runtime.settings.jobs
-    span = timedelta(minutes=jobs.alerts.job_failing_minutes)
-    # Far enough back to see a failure that began a while before the alert is due.
-    earliest = now - span - timedelta(hours=1)
+    # Far enough back to see a failure that began a while before the alert is due. Once it is open, from
+    # before it opened, so that it goes on naming the time the failures began. A time that moved would
+    # change the alert each minute, and send each change to the database.
+    back = timedelta(minutes=jobs.alerts.job_failing_minutes) + timedelta(hours=1)
+    opened = [alert.opened_at for alert in book.open_alerts() if alert.family == "job_failing"]
+    earliest = min([now, *opened]) - back
     runs = [
         run
         for run in run_log.read(runtime.paths, earliest.astimezone(EASTERN).date())
         if run.target is None and run.started_at >= earliest
     ]
-    no_network = _unreachable(runtime, now, book)
+    # A job that needs the network counts as failing until it has been back for as long as a job that
+    # worked again takes to show it.
+    no_network = _unreachable(runtime, now, book) or any(
+        now - ended <= _GAP for _, ended in _outages(book, now)
+    )
     found = []
     for name, job in jobs.jobs.items():
         if job.due != "every_minute":
             continue
         its_runs = [run for run in runs if run.job_name == name]
         since = _failing_since(its_runs, now)
-        if since is None or now - since < span:
+        if since is None or now - since < timedelta(minutes=jobs.alerts.job_failing_minutes):
             continue
-        # The timed pulls fail every minute that the network is down, which is one problem, not two.
-        level: Level = "morning" if no_network and name == "timed_pulls" else "now"
+        # These fail every minute that the network is down, which is one problem, not three.
+        level: Level = "morning" if no_network and name in _NEED_THE_NETWORK else "now"
         found.append(
             Problem(
                 f"job_failing/{name}",
@@ -288,8 +296,7 @@ def sources_unreachable(runtime: Runtime, now: datetime, book: Book) -> list[Pro
 def host_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     span = timedelta(hours=runtime.settings.jobs.alerts.host_stopped_hours)
     no_network = _unreachable(runtime, now, book)
-    # A host that stopped while nothing could be reached gets its three hours from when that ended.
-    back_at = max((ended for _, ended in _outages(book, now)), default=None)
+    outages = _outages(book, now)
     found = []
     for host, state in _host_states(runtime).items():
         if not _stopped(state, now):
@@ -297,11 +304,13 @@ def host_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
         key = f"host_stopped/{host}"
         alert = _open(book, key)
         since = alert.opened_at if alert is not None else now
-        counted_from = max(since, back_at) if back_at is not None else since
+        # The time nothing could be reached doesn't count towards its three hours. The rest does, before
+        # it and after, so a minute without a network doesn't put off an alert that is nearly due.
+        without = sum((max(end - max(began, since), timedelta(0)) for began, end in outages), timedelta(0))
         if no_network:
             level: Level = "morning"
         else:
-            level = "now" if now - counted_from >= span else "log"
+            level = "now" if now - since - without >= span else "log"
         found.append(
             Problem(
                 key,
@@ -386,7 +395,8 @@ def disk_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
         Problem(
             "disk_low",
             "now",
-            f"{free:.0f} GB of disk is free, under the {least} GB the collectors and the database need.",
+            # Rounded down, so that it is never said to be the very number it is under.
+            f"{int(free)} GB of disk is free, under the {least} GB the collectors and the database need.",
         )
     ]
 

@@ -114,8 +114,10 @@ rm -rf ~/projects/NBA_SIM_restore_drill
 | --- | --- | --- |
 | `not backed up: no backup target is set` in `swish live status` | The settings file has no `[backup]` table | Add it, as in `deploy/README.md` |
 | `the backup folder ... isn't there` | The drive isn't plugged in, the cloud folder isn't signed in, or the folder was never made. swish never creates it, so a missing drive can't become a folder on the laptop's own disk | Plug the drive in, or create the folder once by hand |
+| `the backup folder ... is inside ...` | The target is inside the home folder, so losing the laptop's disk would lose both | Name a folder outside `~/projects/NBA_SIM` in the settings file |
 | `The newest backup of the archive is N days old.` in the morning message | The back up step hasn't copied for more than 36 hours | `uv run swish live backup status`, fix the target, then `uv run swish live backup daily` |
 | `N files of the backup are only in iCloud` from a restore, or a warning like it from the daily copy or the doctor | macOS took files of the backup off this Mac to save room | In Finder, right-click the backup folder, choose Keep Downloaded and wait for the download |
 | `No weekly export has been copied to the backup yet` in the health summary | The target was set after the last Monday chain ran | `uv run swish live backup weekly`, or wait for Monday |
 | `... holds no export yet` from a restore | No Monday has passed with a target set | `uv run swish live backup weekly` |
-| `N problems in the archive` from the tidy step | A sampled archive file no longer matches the hash written when it was saved, or a file, its companion and the database's list of files don't agree | `uv run swish live archive check` lists them. Copy the good file back from the backup's `archive/` |
+| `N problems. ...` from the tidy step, with the first of them | A sampled archive file no longer matches the hash written when it was saved, or a file, its companion and the database's list of files don't agree | `uv run swish live archive check` lists them. Copy the good file back from the backup's `archive/` |
+| `... couldn't be deleted` from the tidy step | An old folder of logs or of a run is still there | Look at why, such as a folder open in another program or without permission. Next Monday's step tries again |

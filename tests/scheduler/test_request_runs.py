@@ -338,6 +338,20 @@ def test_a_morning_update_that_finishes_late_runs_again_the_games_run_before_it(
     assert look(runtime, 10, 32).news == ()
 
 
+def test_an_update_run_again_by_hand_runs_again_the_games_run_before_it(runtime: Runtime) -> None:
+    """As after a box score of last night that was corrected, or one that came late."""
+    update_ran(runtime, (6, 5), (6, 20))
+    look(runtime, 10)
+    with visit(runtime.paths) as db:
+        early = queue.claim_next(db, at(10, 1))
+        assert early is not None
+        queue.finish(db, early.request_id, queue.DONE, at(10, 2), run_id="run_1")
+    assert look(runtime, 10, 3).news == ()
+    update_ran(runtime, (11, 0), (11, 10))
+    assert [(one.game_id, one.reason) for one in look(runtime, 11, 11).news] == [(EARLY, "features")]
+    assert look(runtime, 11, 12).news == ()
+
+
 def test_a_morning_update_on_time_asks_for_nothing(runtime: Runtime) -> None:
     update_ran(runtime, (6, 5), (6, 20))
     assert look(runtime, 6, 21).count == 0

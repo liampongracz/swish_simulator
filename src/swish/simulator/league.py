@@ -376,6 +376,15 @@ def count_rates(
     )
 
 
+def rates_on_file(paths: Paths, season: int, season_type: str = REGULAR) -> LeagueRates | None:
+    """The league's rates over one season's games as ``kept_rates`` kept them. None where they haven't
+    been counted here, or the file can't be read."""
+    try:
+        return LeagueRates.read(paths.league_rates_file(season, season_type).read_text(encoding="utf-8"))
+    except (OSError, SimulatorError):
+        return None
+
+
 def kept_rates(
     db: duckdb.DuckDBPyConnection,
     paths: Paths,
@@ -394,14 +403,10 @@ def kept_rates(
 
     Raises SimulatorError where the season has no game with its play-by-play loaded.
     """
-    file = paths.league_rates_file(season, season_type)
-    if not afresh:
-        try:
-            return LeagueRates.read(file.read_text(encoding="utf-8"))
-        except (OSError, SimulatorError):
-            pass
+    if not afresh and (kept := rates_on_file(paths, season, season_type)) is not None:
+        return kept
     counted = count_rates(db, season, season_type)
-    target = paths.writable(file)
+    target = paths.writable(paths.league_rates_file(season, season_type))
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:

@@ -147,6 +147,29 @@ def test_half_a_line_left_by_a_power_cut_is_passed_over_and_stops_nothing(runtim
     assert job_runs.load(runtime.paths) == 7
 
 
+def test_a_file_with_only_lines_that_cannot_be_read_is_read_once(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = runtime.paths.job_runs_file(DAY, "bulk")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('{"kind": "start", "run_id": 7, "job_na\n')
+    assert job_runs.load(runtime.paths) == 0
+
+    monkeypatch.setattr(run_log, "read_file", lambda _: pytest.fail("It hasn't grown since the last load."))
+    assert job_runs.load(runtime.paths) == 0
+
+
+def test_a_line_the_drive_takes_in_parts_is_written_whole(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write to a drive that is nearly full may take only the first part of a line."""
+    write = os.write
+    monkeypatch.setattr(os, "write", lambda handle, text: write(handle, text[:20]))
+    a_morning(runtime)
+    unreadable: list[str] = []
+    assert len(run_log.read(runtime.paths, unreadable=unreadable)) == 6 and unreadable == []
+
+
 def test_the_first_day_is_written_whole_or_not_at_all(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Half a date would make a later day the first, and the days before it would never be caught up."""
     paths = runtime_with(home, ONE_TRY).paths

@@ -593,8 +593,10 @@ def finish(
             "which works if the database was not changed."
         )
 
-    tag = _tag(deploy, commit, current)
+    # Before the tag, whose push waits on GitHub for up to two minutes. The live copy is whole by now, and
+    # its lanes miss timed pulls for as long as it is held.
     deploy.paths.live_hold_file.unlink(missing_ok=True)
+    tag = _tag(deploy, commit, current)
     say(
         f"Done. The live copy is at {_short(commit)}{f', tagged {tag}' if tag else ''}, "
         "and live programs start from it again."

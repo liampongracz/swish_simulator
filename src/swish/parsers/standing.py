@@ -13,7 +13,6 @@ from datetime import date, datetime, timedelta
 import duckdb
 
 from swish.common import ParserVersions, Paths
-from swish.db import visit
 from swish.parsers import queries, worklist
 from swish.parsers.sources import (
     box_scores,
@@ -94,15 +93,15 @@ class Standing:
     names_waiting: dict[str, int]
 
 
-def standing(paths: Paths, versions: ParserVersions, now: datetime) -> Standing:
-    """Read where the parsers stand from the manifest, the log of game loads and the list of names."""
+def standing(db: duckdb.DuckDBPyConnection, versions: ParserVersions, now: datetime) -> Standing:
+    """Read where the parsers stand from the manifest, the log of game loads and the list of names. It
+    goes through every file of the manifest, so hand it a copy of the database."""
     since = now - LATELY
-    with visit(paths) as db:
-        files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now - WAITING]).fetchall()
-        held = db.execute(queries.HELD_SINCE, [since]).fetchall()
-        [(loaded,)] = db.execute(queries.LOADED_SINCE, [since]).fetchall()
-        [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.date()]).fetchall()
-        names = db.execute(queries.ID_MAP_COUNTS).fetchall()
+    files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now - WAITING]).fetchall()
+    held = db.execute(queries.HELD_SINCE, [since]).fetchall()
+    [(loaded,)] = db.execute(queries.LOADED_SINCE, [since]).fetchall()
+    [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.date()]).fetchall()
+    names = db.execute(queries.ID_MAP_COUNTS).fetchall()
 
     waiting: dict[str, int] = {}
     failed: dict[str, int] = {}

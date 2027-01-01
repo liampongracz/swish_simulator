@@ -177,19 +177,20 @@ def record(book: Book, problems: Sequence[Problem], checked: Collection[str], no
         found.add(problem.key)
         alert = by_key.get(problem.key)
         if alert is None:
-            book.alerts.append(
-                Alert(
-                    alert_id=book.next_id,
-                    key=problem.key,
-                    level=problem.level,
-                    job_name=problem.job_name,
-                    target=problem.target,
-                    message=problem.message,
-                    opened_at=now,
-                    last_seen_at=now,
-                )
+            alert = Alert(
+                alert_id=book.next_id,
+                key=problem.key,
+                level=problem.level,
+                job_name=problem.job_name,
+                target=problem.target,
+                message=problem.message,
+                opened_at=now,
+                last_seen_at=now,
             )
+            book.alerts.append(alert)
             book.next_id += 1
+            # Two checks may find the same problem in one look, and it is one alert.
+            by_key[problem.key] = alert
         else:
             # Its message may name another job or day by now, as when a second one fails behind the first,
             # and the job and the day beside it are of the same problem.

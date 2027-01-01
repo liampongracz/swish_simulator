@@ -92,7 +92,8 @@ def test_where_the_parsers_stand_leaves_out_a_file_that_waits_until_it_has_waite
 
     def files_waiting(now: datetime, versions: ParserVersions = versions) -> dict[str, int]:
         """The files the health summary would say were passed over."""
-        return standing(paths, versions, now).waiting
+        with visit(paths) as db:
+            return standing(db, versions, now).waiting
 
     # Nothing has read it for two hours, so it was passed over.
     assert files_waiting(AT + 2 * hours) == {"odds": 1}

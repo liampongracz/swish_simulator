@@ -79,6 +79,8 @@ need a core too. `games_at_once` in `config/jobs.toml` is the number, and 1 is t
 - **An idle job stands by.** From a minute before a scored cutoff until its runs are in the queue, a job
   that finds nothing to do doesn't end. It looks at the queue's file every two seconds, for
   `stand_by_seconds` at most, so it has ended before cron's next start. It holds no database meanwhile.
+  It writes the queue down before it waits (after review): the file it watches still had the runs it had
+  just made as waiting, and each look at it, every two seconds, ended in a visit for nothing.
 - **The slate is built through one reader.** Most of a build reads the past games of every player rostered on the
   date, which is the same for all of its games. The first scored run of a cutoff now builds the others'
   features too, through the same reader, as the backtests always have, and each is read back from its file

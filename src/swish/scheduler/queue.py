@@ -35,9 +35,10 @@ import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, TypedDict
 
 import duckdb
+from pydantic import AfterValidator, TypeAdapter
 
 from swish.common import EASTERN, Paths, runs, write_whole
 from swish.db import run_queue, transaction
@@ -337,6 +338,40 @@ def recover(db: duckdb.DuckDBPyConnection, now: datetime) -> Recovered:
 TOLD_FOR = timedelta(hours=25)
 
 
+def _a_time(text: str) -> str:
+    datetime.fromisoformat(text)
+    return text
+
+
+_Time = Annotated[str, AfterValidator(_a_time)]
+
+
+class _Brief(TypedDict):
+    """A request as the summary has it."""
+
+    request_id: int
+    game_id: str
+    kind: str
+    reason: str | None
+    status: str
+    cutoff_at: _Time
+    due_at: _Time
+    finished_at: _Time | None
+    message: str | None
+
+
+class _Summary(TypedDict):
+    """The summary, which is read by the status command, the watch job and the run lane."""
+
+    written_at: _Time
+    open: list[_Brief]
+    today: dict[str, int]
+    gone_wrong: list[_Brief]
+
+
+_SUMMARY = TypeAdapter(_Summary)
+
+
 def _brief(request: Request) -> dict[str, Any]:
     return {
         "request_id": request.request_id,
@@ -379,10 +414,11 @@ def write_summary(paths: Paths, found: dict[str, Any]) -> None:
 
 
 def read_summary(paths: Paths) -> dict[str, Any] | None:
-    """The queue as it was last written down. None before the first request, or if the file can't
-    be read."""
+    """The queue as it was last written down. None before the first request, or if the file can't be read
+    or lacks a part of what a reader counts on."""
     try:
-        found = json.loads(paths.run_queue_file.read_text(encoding="utf-8"))
+        found: dict[str, Any] = json.loads(paths.run_queue_file.read_text(encoding="utf-8"))
+        _SUMMARY.validate_python(found)
     except (OSError, ValueError):
         return None
-    return found if isinstance(found, dict) else None
+    return found

@@ -66,8 +66,10 @@ can be sent to say so. The design asks for one alert out of all that.
   answered. Then it closes.
 - **What follows from it is not sent.** While nothing can be reached, a missed labeled snapshot, the
   failing timed pulls and a stopped host are kept at the morning level. A snapshot whose time fell in
-  an outage the phone was told about stays there, until the morning message has listed it. A host's three
-  hours start again when the network is back.
+  an outage the phone was told about stays there, until the morning message has listed it. The time
+  without a network doesn't count towards a host's three hours. At first they started again when the
+  network was back, so one bad minute could put off by three hours an alert that was nearly due (after
+  review).
 - **A shorter outage that costs a labeled snapshot** sends that snapshot's alert once the network is
   back, since the design sends a missed labeled snapshot at once.
 
@@ -84,6 +86,10 @@ check through its management API, which needs a project API key beside the two p
   and the next game day's first signal resumes it.
 - Without the key the check is left running and emails every evening. `swish alerts --test` and the
   setup steps say so.
+- A signal that didn't arrive, or a check that wasn't paused, fails the job (after review). It used to be
+  said in the job's log alone, so an API key that was taken back would only have shown as an email each
+  evening. A signal that goes after the check was paused, as when a tip is moved to later the same evening,
+  clears the pause, and the check is paused again after that tip.
 - A day whose pulse never went is not paused. If the laptop was closed all day, the check is already
   down and has said so, and pausing it would hide that.
 - The check's period and grace are set at healthchecks.io, not here: 5 minutes and 15, so 20 minutes

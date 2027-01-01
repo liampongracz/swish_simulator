@@ -31,6 +31,8 @@ page shows the two side by side. The code is in `swish.overrides.store`, `swish.
 - **In the run lane, like every run.** The page can't start one: the run queue has one runner, and cron
   starts it every minute. A what-if request goes first. It waits for no other run of its game, and a job
   that stands by for a cutoff wakes for one.
+- **Changes that are saved or dropped while the run is made ready are not played** (after review). It is
+  looked at when the request is taken and again once its features are built, which takes seconds.
 - **A first look, then the whole run.** The first block of games (2,000) is played, kept and priced as a run
   of its own, marked `preliminary` in its checks, and the request points to it while it goes on running.
   Then all the games are played and the request points to that run. Its first block is the first look's

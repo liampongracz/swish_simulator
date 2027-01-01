@@ -1,7 +1,9 @@
 """The weekly tidy step: old job logs and exports go, and a sample of the archive is checked."""
 
+import errno
 import gzip
 import os
+import shutil
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -31,7 +33,7 @@ from tests.features.helpers import (
 )
 from tests.helpers import FakeClock, repo_paths
 from tests.pricer.helpers import played
-from tests.scheduler.helpers import CHAIN, DAY, eastern, runtime_with
+from tests.scheduler.helpers import CHAIN, DAY, an_export, eastern, runtime_with
 
 NOW = eastern(6, 30)
 # The simulated games every run of these tests keeps.
@@ -58,7 +60,7 @@ def test_job_logs_older_than_thirty_days_are_deleted_and_nothing_else_is(runtime
     kept_folder = runtime.paths.logs / "notes"
     kept_folder.mkdir()
     for week in range(10):
-        (runtime.paths.exports / str(DAY - timedelta(weeks=week))).mkdir()
+        an_export(runtime.paths.exports / str(DAY - timedelta(weeks=week)))
     assert tidy.old_log_days(runtime, NOW) == [DAY - timedelta(days=200), DAY - timedelta(days=31)]
 
     done = tidy.tidy(runtime, NOW)
@@ -91,7 +93,7 @@ def test_the_command_fails_when_an_archive_file_no_longer_matches_its_hash(runti
     damaged = CliRunner().invoke(app, ["tidy"], obj=runtime)
 
     assert damaged.exit_code == 1
-    assert "1 problems in the archive. `uv run swish live archive check` lists them." in damaged.output
+    assert "1 problem. `uv run swish live archive check` lists those of the archive again." in damaged.output
 
 
 def test_a_file_the_database_was_never_told_of_is_listed_and_leftovers_go(runtime: Runtime) -> None:
@@ -253,6 +255,58 @@ def test_a_run_that_failed_doesnt_take_the_place_of_the_one_before_it(
     kept_run(runtime, game, "again", 1.0)
     assert tidy.tidy(runtime, NOW).runs_deleted == 2
     assert not any(folder.exists() for folder in folders.values())
+
+
+def test_a_folder_that_cannot_be_deleted_stops_nothing_and_is_tried_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    runtime = runtime_with(home, CHAIN)
+    over = "0022600201"
+    add_game(paths, over, DAY - timedelta(days=3), KNICKS, CELTICS)
+    stuck, gone, other = (kept_run(runtime, over, name, 3.8) for name in ("a_stuck", "b_gone", "c_other"))
+    old_log = logs_of(runtime, 40)
+    rmtree = shutil.rmtree
+
+    def deleting(folder: Path) -> None:
+        if folder.name == stuck.run_id or folder == old_log:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        rmtree(folder)
+        if folder.name == gone.run_id:
+            # Something else deleted it first.
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "rmtree", deleting)
+        done = tidy.tidy(runtime, NOW)
+    assert (done.log_days_deleted, done.runs_deleted) == (0, 2)
+    assert done.problems == [
+        f"{old_log} couldn't be deleted: Permission denied",
+        f"{paths.run_folder(over, stuck.run_id)} couldn't be deleted: Permission denied",
+    ]
+    assert not paths.run_folder(over, other.run_id).exists()
+
+    again = tidy.tidy(runtime, NOW)
+    assert (again.log_days_deleted, again.runs_deleted, again.problems) == (1, 1, [])
+    assert not (paths.runs / over).exists()
+
+
+def test_the_database_is_free_while_the_kept_runs_are_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A season has thousands of kept runs, and the react lane needs the database each minute."""
+    paths = database(home)
+    runtime = runtime_with(home, CHAIN)
+    add_game(paths, "0022600201", DAY - timedelta(days=3), KNICKS, CELTICS)
+    kept_run(runtime, "0022600201", "old_news", 3.8)
+    read_record = files.read_record
+
+    def reading(folder: Path) -> RunRecord:
+        with visit(paths, timeout=0):
+            return read_record(folder)
+
+    monkeypatch.setattr(tidy, "read_record", reading)
+    assert tidy.tidy(runtime, NOW).runs_deleted == 1
 
 
 def test_the_command_says_what_it_deleted_of_the_runs(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
