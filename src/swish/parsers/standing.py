@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 
 import duckdb
 
-from swish.common import ParserVersions, Paths
+from swish.common import ParserVersions, Paths, write_whole
 from swish.parsers import queries, worklist
 from swish.parsers.sources import (
     box_scores,
@@ -129,13 +129,13 @@ def failed_lately(db: duckdb.DuckDBPyConnection, now: datetime) -> list[FailedFi
 
 
 def keep_failures(paths: Paths, failed: list[FailedFiles], now: datetime) -> None:
-    """Write the files that couldn't be read lately where the scheduler's watch job reads them."""
-    file = paths.writable(paths.parse_failures_file)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    staged = file.with_name(file.name + ".new")
+    """Write the files that couldn't be read lately where the scheduler's watch job reads them.
+
+    The morning's load and the load of each minute both write it, and can do so at once. Each puts its own
+    in whole, so the job never reads half of one, which it would take for no failures at all.
+    """
     record = {"at": now.isoformat(), "failed": [asdict(each) for each in failed]}
-    staged.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
-    staged.replace(file)
+    write_whole(paths.writable(paths.parse_failures_file), json.dumps(record, indent=1) + "\n")
 
 
 def read_failures(paths: Paths) -> list[FailedFiles]:

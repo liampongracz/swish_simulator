@@ -107,6 +107,10 @@ name could mean.
 - **Names are matched after the load, by a builder.** A name matched later, by a new box score or a
   new line, has to reach the rows loaded before, so every name is looked at again on each run. On a
   made-up database with 54 million prices that took 13 seconds the first time and under 3 afterwards.
+  In live it took a median of 5 seconds and up to 45, with the database held, after each file the react
+  lane loaded. Since 2027-01-02 a parser has only the names of the games it loaded matched, every name is
+  matched once a morning, and both read a copy of the database and hold the database itself only to write
+  what differs. On a made-up database with 33 million prices a game's new props hold it for 0.01 seconds.
 
 ## The seed file
 

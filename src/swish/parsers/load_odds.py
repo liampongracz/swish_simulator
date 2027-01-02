@@ -15,7 +15,7 @@ every game, and a props response is of one.
   real tip once the play-by-play is loaded.
 - **A game a response lists with no prices** has no snapshot.
 - **The player** is kept by the name The Odds API gives. The player names builder gives the price
-  its ``player_id`` afterwards.
+  its ``player_id`` afterwards, and is told the games whose props were loaded.
 
 A snapshot's ID is its file's ID times 1,000 plus the game's place in the response, so it stays the
 same when the file is read again.
@@ -45,7 +45,7 @@ from swish.parsers.builders.snapshot_labels import INTERVAL, Built
 from swish.parsers.errors import ParserError
 from swish.parsers.names import TeamNames
 from swish.parsers.sources import odds
-from swish.parsers.sources.odds import FILES, MARKET_SET_OF, PARSER, SOURCE, Catalog, OddsFile
+from swish.parsers.sources.odds import FILES, MARKET_SET_OF, PARSER, PROPS, SOURCE, Catalog, OddsFile
 from swish.parsers.worklist import ListedFile, Mark, Record
 
 # Files written in one transaction.
@@ -83,6 +83,8 @@ class OddsReport:
     files: int = 0
     snapshots: int = 0
     prices: int = 0
+    # The games whose players' props were loaded.
+    prop_games: set[str] = field(default_factory=set)
     # Listings of a game that had started, by the response's own start time or by the real tip.
     in_play: int = 0
     # Listings of a game with no prices.
@@ -242,6 +244,8 @@ def _take(
     report.no_prices += no_prices
     report.snapshots += len(snapshots)
     report.prices += sum(game.prices for _, game in kept)
+    if market_set == PROPS:
+        report.prop_games.update(game_id for _, game_id, *_ in snapshots)
     report.left_out.update(left_out)
     report.unknown_books.update(found.unknown_books)
     report.unknown_markets.update(found.unknown_markets)

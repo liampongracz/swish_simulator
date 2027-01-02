@@ -7,7 +7,7 @@ record, and the rows go into dev's database.
 
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
@@ -344,7 +344,8 @@ def injuries_command(
 
     A report is loaded whole or not at all. Rows of a game that isn't on the schedule are left out
     and counted. Run `swish parse schedule` first, since a row needs its game in core.games. Then
-    each name is matched to a player, as `swish parse names` does.
+    each name printed for the games of those rows is matched to a player, as `swish parse names` does
+    for every game.
     """
     runtime: Runtime = context.obj
     parsers = runtime.settings.parsers
@@ -355,7 +356,7 @@ def injuries_command(
         typer.echo("No injury report is waiting to be read.")
         return
     _injuries_report(report)
-    _players_line(player_names.build(runtime.paths, [player_names.INJURIES]), player_names.INJURIES)
+    _match_players(runtime, player_names.INJURIES, report.games)
     typer.echo(
         f"Reading took {report.read_seconds / report.files:.2f} seconds a report, "
         f"{report.slowest_seconds:.2f} for the slowest. The run took {report.seconds:,.0f} seconds."
@@ -548,8 +549,8 @@ def odds_command(
     """Load the prices in each saved response from The Odds API into market.odds_snapshots and
     market.odds: one snapshot for each game a response has pre-game prices for, and one row for each
     price. Then remove the snapshots taken after a game's real tip, label the rest morning, afternoon,
-    pre_tip, closing or interval, and match each player's name to a player, as `swish parse names`
-    does.
+    pre_tip, closing or interval, and match each name in the props of the games loaded to a player, as
+    `swish parse names` does for every game.
 
     Run `swish parse schedule` first, since a snapshot needs its game in core.games. The real tips come
     from `swish parse games`.
@@ -580,8 +581,8 @@ def _load_the_odds(context: typer.Context, limit: int | None, labels_at: datetim
     if built.in_play:
         typer.echo(f"Removed {_many(built.in_play, 'snapshot')} taken at or after the real tip of its game.")
     typer.echo(f"Labels set or changed on {_many(built.relabeled, 'snapshot')}.")
+    _match_players(runtime, player_names.ODDS, report.prop_games)
     if report.files:
-        _players_line(player_names.build(runtime.paths, [player_names.ODDS]), player_names.ODDS)
         typer.echo(f"The run took {report.seconds:,.0f} seconds.")
     if report.left:
         typer.echo(f"{_many(report.left, 'response')} still to read.")
@@ -610,8 +611,12 @@ def _season(season: int) -> str:
     return f"{season}-{(season + 1) % 100:02d}"
 
 
-def _players_line(built: player_names.Built, source: str) -> None:
-    """One line on the players a parser's new rows were given."""
+def _match_players(runtime: Runtime, source: str, games: Collection[str]) -> None:
+    """Match the names printed for the games a parser has just loaded rows of, and say so in one line.
+    Nothing is done or said when it loaded no name, as with a response of game lines."""
+    if not games:
+        return
+    built = player_names.build(runtime.paths, [source], games)
     if built.no_players:
         typer.echo(
             "No name was matched to a player, since ref.players is empty. Run `swish parse reference`, "
@@ -656,7 +661,11 @@ def names_command(context: typer.Context) -> None:
     A name is matched to the one player it fits on the team, or in the game, it is printed for. Each
     row of pregame.injury_reports and market.odds gets its player, and ref.id_map gets a row for each
     name. Run it after `swish parse reference` and `swish parse games`, and after a change to
-    database/seeds/ref.player_names.csv. The injury report and odds parsers run it for their own rows.
+    database/seeds/ref.player_names.csv. The injury report and odds parsers do the same for the games
+    they load rows of.
+
+    The names are read from a copy of the database, and the database itself is held only while the rows
+    that differ are written.
     """
     runtime: Runtime = context.obj
     built = player_names.build(runtime.paths)
