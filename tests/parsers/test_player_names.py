@@ -13,7 +13,7 @@ from swish.parsers.builders.player_names import INJURIES, ODDS, Waiting, build
 from swish.parsers.load_games import Versions, load_games
 from swish.parsers.load_injuries import load_injury_reports
 from swish.parsers.load_odds import load_odds
-from swish.parsers.names import EXACT, MANUAL, SHARED, SHORTENED
+from swish.parsers.names import EXACT, MANUAL, SHARED, SHORTENED, PlayerNames
 from tests.helpers import FakeClock
 from tests.parsers.helpers import (
     HORNETS,
@@ -490,3 +490,178 @@ def test_with_no_players_loaded_nothing_is_matched_or_changed(paths: Paths) -> N
 
     assert built.no_players and built.sources == {}
     assert rows(paths, "SELECT count(*) FROM ref.id_map") == [(0,)]
+
+
+# A parser asks for the names of the games it has just loaded rows of, and no others are looked at.
+
+
+def two_games(paths: Paths, rules: OddsSettings) -> None:
+    """San Antonio at Houston and Phoenix at Philadelphia, each with its props. The first game's players
+    are listed, and of the second's only Jalen Green. "J. Green" is printed in both."""
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    list_players(paths, {JALEN_GREEN: "Jalen Green"})
+    list_in_lineup(paths, SUNS_SIXERS, SUNS, JALEN_GREEN)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Josh Okogie", "J. Green"))
+    load_props(paths, rules, PROPS_FIRST, printed_as(PROPS_FIRST, "Jalen Green", "J. Green"))
+
+
+def matched_in(paths: Paths, game: SavedGame) -> dict[str, int]:
+    """The players of the names priced in a game that have one."""
+    return dict(
+        rows(
+            paths,
+            "SELECT DISTINCT odds.player_name, odds.player_id FROM market.odds AS odds "
+            "JOIN market.odds_snapshots AS snapshot USING (snapshot_id) "
+            "WHERE snapshot.game_id = ? AND odds.player_id IS NOT NULL",
+            game.game_id,
+        )
+    )
+
+
+def test_with_games_given_only_the_names_printed_for_them_are_matched(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    two_games(paths, rules)
+
+    built = build(paths, [ODDS], {SPURS_ROCKETS.game_id})
+
+    assert built.sources[ODDS].names == 17 and built.sources[ODDS].waiting == []
+    assert len(matched_in(paths, SPURS_ROCKETS)) == 17
+    assert matched_in(paths, SPURS_ROCKETS)["J. Green"] == JEFF_GREEN
+    assert matched_in(paths, SUNS_SIXERS) == {}
+    assert len(rows(paths, ID_MAP, ODDS)) == 17
+
+    # The other game's names join them, and the one that means somebody else there is shared from then on.
+    built = build(paths, [ODDS], {SUNS_SIXERS.game_id})
+
+    assert matched_in(paths, SUNS_SIXERS) == {"J. Green": JALEN_GREEN}
+    assert ("J. Green", None, None, SHARED, False) in rows(paths, ID_MAP, ODDS)
+    assert ("Kevin Durant", str(KEVIN_DURANT), None, EXACT, False) in rows(paths, ID_MAP, ODDS)
+    assert "J. Green" not in [each.name for each in built.sources[ODDS].waiting]
+
+
+def test_games_matched_one_by_one_leave_what_one_run_over_every_game_would(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    two_games(paths, rules)
+    load_report(paths)
+    for game in (SUNS_SIXERS, SPURS_ROCKETS, SUNS_SIXERS):
+        build(paths, games=[game.game_id])
+    after = rows(paths, ID_MAP, INJURIES), rows(paths, ID_MAP, ODDS)
+
+    built = build(paths)
+
+    assert [found.rows_changed for found in built.sources.values()] == [0, 0]
+    assert (rows(paths, ID_MAP, INJURIES), rows(paths, ID_MAP, ODDS)) == after
+
+
+def test_a_game_loaded_again_has_its_earlier_rows_matched_as_well(paths: Paths) -> None:
+    # A report names him before his team lists him. The next report of the game finds him listed.
+    save_spurs_rockets(paths)
+    load_report(paths)
+    build(paths, [INJURIES], [SPURS_ROCKETS.game_id])
+    assert players_of(paths, INJURY_PLAYERS) == dict.fromkeys(REPORTED)
+    assert ("VanVleet, Fred", None, None, None, False) in rows(paths, ID_MAP, INJURIES)
+    list_in_lineup(paths, SPURS_ROCKETS, ROCKETS, REPORTED["VanVleet, Fred"])
+
+    built = build(paths, [INJURIES], [SPURS_ROCKETS.game_id])
+
+    assert built.sources[INJURIES].rows_changed == 1
+    assert players_of(paths, INJURY_PLAYERS)["VanVleet, Fred"] == REPORTED["VanVleet, Fred"]
+    fred = ("VanVleet, Fred", str(REPORTED["VanVleet, Fred"]), None, EXACT, False)
+    assert fred in rows(paths, ID_MAP, INJURIES)
+
+
+def test_a_name_that_fits_nobody_in_these_games_keeps_the_player_it_has_elsewhere(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    # A book lists Jalen Green, a Sun, under San Antonio at Houston too.
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    list_players(paths, {JALEN_GREEN: "Jalen Green"})
+    list_in_lineup(paths, SUNS_SIXERS, SUNS, JALEN_GREEN)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Josh Okogie", "Jalen Green"))
+    load_props(paths, rules, PROPS_FIRST)
+    build(paths, [ODDS], [SUNS_SIXERS.game_id])
+
+    built = build(paths, [ODDS], [SPURS_ROCKETS.game_id])
+
+    props = built.sources[ODDS]
+    assert (props.names, dict(props.matched), props.waiting) == (17, {EXACT: 17}, [])
+    assert props.rows_without > 0 and "Jalen Green" not in matched_in(paths, SPURS_ROCKETS)
+    assert ("Jalen Green", str(JALEN_GREEN), None, EXACT, False) in rows(paths, ID_MAP, ODDS)
+
+
+def test_a_name_keeps_the_strongest_way_it_was_matched(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Kevin Durant", "K. Durant"))
+    build(paths, [ODDS], [SPURS_ROCKETS.game_id])
+    assert ("K. Durant", str(KEVIN_DURANT), None, SHORTENED, False) in rows(paths, ID_MAP, ODDS)
+    rows(paths, "INSERT INTO ref.player_names VALUES ('all', 'K. Durant', ?) RETURNING name", KEVIN_DURANT)
+
+    build(paths, [ODDS], [SPURS_ROCKETS.game_id])
+
+    assert ("K. Durant", str(KEVIN_DURANT), None, MANUAL, True) in rows(paths, ID_MAP, ODDS)
+
+
+def test_games_with_no_props_have_no_name_to_match(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+
+    built = build(paths, games=[SPURS_ROCKETS.game_id])
+
+    assert [found.names for found in built.sources.values()] == [0, 0]
+
+
+# The names are read from a copy, so every other program can use the database meanwhile.
+
+
+def test_the_database_is_held_only_to_write_the_rows_that_differ(
+    paths: Paths, rules: OddsSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_report(paths)
+    load_props(paths, rules)
+    build(paths)
+
+    def held(paths: Paths) -> None:
+        raise AssertionError("The database was held, with nothing to write.")
+
+    monkeypatch.setattr("swish.parsers.builders.player_names.visit", held)
+    for games in (None, [SPURS_ROCKETS.game_id]):
+        built = build(paths, games=games)
+        assert [found.rows_changed for found in built.sources.values()] == [0, 0]
+
+
+def test_what_another_program_writes_while_the_names_are_read_is_kept(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # While the morning's run works the names out, the load of a minute matches one of them itself, from a
+    # lineup the morning's copy of the database doesn't have, and brings a new name.
+    save_spurs_rockets(paths)
+    list_in_lineup(paths, SPURS_ROCKETS, ROCKETS, REPORTED["Adams, Steven"])
+    load_report(paths)
+    fred = REPORTED["VanVleet, Fred"]
+    minutes = [fred]
+    original = PlayerNames.of
+
+    def meanwhile(*given: Any) -> PlayerNames:
+        if minutes:
+            list_in_lineup(paths, SPURS_ROCKETS, ROCKETS, minutes.pop())
+            report_row(paths, SPURS_ROCKETS, ROCKETS, "Nobody, New")
+            build(paths, [INJURIES], [SPURS_ROCKETS.game_id])
+        return original(*given)
+
+    monkeypatch.setattr(PlayerNames, "of", meanwhile)
+    build(paths, [INJURIES])
+
+    found = players_of(paths, INJURY_PLAYERS)
+    assert found["VanVleet, Fred"] == fred and found["Adams, Steven"] == REPORTED["Adams, Steven"]
+    in_map = rows(paths, ID_MAP, INJURIES)
+    assert ("VanVleet, Fred", str(fred), None, EXACT, False) in in_map
+    assert ("Nobody, New", None, None, None, False) in in_map

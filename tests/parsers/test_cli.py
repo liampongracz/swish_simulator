@@ -607,9 +607,15 @@ def test_the_injuries_command_loads_each_report_and_says_what_it_left_out(paths:
     assert said[14] == "1 file couldn't be read:"
     assert "The report can't be opened as a PDF" in said[15]
     assert run("injuries") == "No injury report is waiting to be read.\n"
+    # A run that loads no report has no name to match.
+    clock.advance(60)
+    save_report(paths, clock, REPORT_2026, b"<html>Not found</html>")
+    said = run("injuries", code=1).splitlines()
+    assert said[0] == "Loaded 0 reports: 0 rows, 0 of them for a team that hadn't filed."
+    assert NO_PLAYERS not in said
 
     status = run("status").splitlines()
-    assert "  injury_reports  2 parsed, 1 skipped, 1 failed" in status
+    assert "  injury_reports  2 parsed, 1 skipped, 2 failed" in status
     at = status.index("pregame.injury_reports, by the season of the game:")
     assert status[at + 1] == "  2025-26 1 report, 12 rows, 0 for a team that hadn't filed"
 
@@ -838,11 +844,18 @@ def test_the_odds_command_loads_the_snapshots_and_labels_them(paths: Paths) -> N
     ]
     assert "The file isn't JSON" in said[-1]
 
+    # A response of game lines prints no player, so no name is looked at.
+    bought.advance(1)
+    save(paths, bought, "historical_odds", raw(LINES_0130), source="odds_api", params={"date": "again"})
+    said = run("odds").splitlines()
+    assert said[0].startswith("Read 1 odds response: 1 snapshot of a game, ")
+    assert not [line for line in said if line.startswith(("Players:", "No name"))]
+
     status = run("status").splitlines()
-    assert "  odds            4 parsed, 1 failed" in status
+    assert "  odds            5 parsed, 1 failed" in status
     assert status[-5:] == [
         "market.odds_snapshots, by the season of the game:",
-        "  2025-26 game_lines 2 snapshots of 1 game, 112 prices, 1 with a closing snapshot",
+        "  2025-26 game_lines 3 snapshots of 1 game, 168 prices, 1 with a closing snapshot",
         "  2025-26 props      1 snapshot of 1 game, 1,938 prices, 1 with a closing snapshot, 1 of them late",
         "ref.id_map, the names matched to players:",
         "  empty",

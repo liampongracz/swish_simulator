@@ -82,6 +82,8 @@ class InjuriesReport:
     # Reports loaded, and the rows they gave.
     loaded: int = 0
     rows: int = 0
+    # The games those rows list a player for.
+    games: set[str] = field(default_factory=set)
     not_submitted: int = 0
     # Files skipped because a newer copy of the same report is loaded.
     older_copies: int = 0
@@ -120,6 +122,8 @@ class Resolved:
     """One report's rows, ready to write."""
 
     rows: list[tuple[Any, ...]]
+    # The games the rows list a player for.
+    games: set[str]
     left_out: Counter[str]
     # Whether a game left out may still be put on the schedule.
     may_come: bool
@@ -134,7 +138,7 @@ def _team(known: Known, name: str) -> int | None:
 def resolve(report: Report, known: Known, file: ListedFile, version: int, now: datetime) -> Resolved:
     """Tie each row of a report to its game and team. Raises ParserError when the report names a team
     the seed file doesn't know, puts a team under a game it isn't in, or lists a player twice."""
-    found = Resolved([], Counter(), False, Counter(), 0)
+    found = Resolved([], set(), Counter(), False, Counter(), 0)
     seen: set[tuple[str, int, str]] = set()
     for entry in report.entries:
         game_id = _game(entry, known)
@@ -160,6 +164,8 @@ def resolve(report: Report, known: Known, file: ListedFile, version: int, now: d
         if category is None and entry.reason is not None and not known.reasons.says_nothing(entry.reason):
             found.uncategorized[entry.reason] += 1
         found.not_submitted += entry.status == injury_reports.NOT_SUBMITTED
+        if entry.player_name:
+            found.games.add(game_id)
         found.rows.append(
             (
                 report.report_at,
@@ -263,6 +269,7 @@ def _write(paths: Paths, batch: _Batch, version: int, now: datetime, report: Inj
         rows.extend(found.rows)
         report.loaded += 1
         report.rows += len(found.rows)
+        report.games |= found.games
         report.not_submitted += found.not_submitted
         report.rows_joined += rows_joined
         report.left_out.update(found.left_out)

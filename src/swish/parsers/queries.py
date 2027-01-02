@@ -987,41 +987,67 @@ TEAM_LISTS = """
     JOIN core.games AS game USING (game_id)
 """
 
-# Every name on the injury reports, by the season and the team it is printed under.
-INJURY_NAMES = """
-    SELECT game.season, report.team_id, report.player_name_raw, count(*)
+
+def _injury_names(which: str = "") -> str:
+    return f"""
+    SELECT game.season, report.team_id, report.player_name_raw, report.player_id, count(*)
     FROM pregame.injury_reports AS report
     JOIN core.games AS game USING (game_id)
-    WHERE report.player_name_raw <> ''
+    WHERE report.player_name_raw <> '' {which}
     GROUP BY ALL
     ORDER BY ALL
 """
 
-# Every name in the prop odds, by the game it is priced in.
-PROP_NAMES = """
-    SELECT snapshot.game_id, game.season, game.home_team_id, game.away_team_id, odds.player_name, count(*)
+
+# Every name on the injury reports, by the season and the team it is printed under and the player its
+# rows have now, and the same for the reports' rows of the given games.
+INJURY_NAMES = _injury_names()
+INJURY_NAMES_OF_GAMES = _injury_names("AND report.game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))")
+
+
+def _prop_names(which: str = "") -> str:
+    return f"""
+    SELECT snapshot.game_id, game.season, game.home_team_id, game.away_team_id, odds.player_name,
+           odds.player_id, count(*)
     FROM market.odds AS odds
     JOIN market.odds_snapshots AS snapshot USING (snapshot_id)
     JOIN core.games AS game USING (game_id)
-    WHERE odds.player_name IS NOT NULL
+    WHERE odds.player_name IS NOT NULL AND snapshot.market_set = 'props' {which}
     GROUP BY ALL
     ORDER BY ALL
 """
 
-# Write the player each name was matched to, on the rows that lack him or have another. A name that
-# was matched to nobody loses the player it had.
+
+# Every name in the prop odds, by the game it is priced in and the player its rows have now, and the same
+# for the given games alone, whose snapshots lie in the given range.
+PROP_NAMES = _prop_names()
+PROP_NAMES_OF_GAMES = _prop_names(
+    "AND odds.snapshot_id BETWEEN ? AND ? AND snapshot.game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))"
+)
+
+# The first and the last props snapshot of the given games. A snapshot's ID starts with its file's, so the
+# prices of a few games lie close together, and the table's row groups outside the range are never read.
+PROP_SNAPSHOT_RANGE = """
+    SELECT min(snapshot_id), max(snapshot_id)
+    FROM market.odds_snapshots
+    WHERE market_set = 'props' AND game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
+"""
+
+# Write the player a name was matched to, on the rows that still have the one they were read with. A name
+# that was matched to nobody loses the player it had.
 SET_INJURY_PLAYERS = """
     UPDATE pregame.injury_reports AS report
     SET player_id = found.player_id
     FROM (
         SELECT unnest(CAST(? AS INTEGER[])) AS season, unnest(CAST(? AS INTEGER[])) AS team_id,
-               unnest(CAST(? AS VARCHAR[])) AS name, unnest(CAST(? AS INTEGER[])) AS player_id
+               unnest(CAST(? AS VARCHAR[])) AS name, unnest(CAST(? AS INTEGER[])) AS was,
+               unnest(CAST(? AS INTEGER[])) AS player_id
     ) AS found, core.games AS game
     WHERE report.game_id = game.game_id
       AND game.season = found.season
       AND report.team_id = found.team_id
       AND report.player_name_raw = found.name
-      AND report.player_id IS DISTINCT FROM found.player_id
+      AND report.player_id IS NOT DISTINCT FROM found.was
 """
 
 SET_ODDS_PLAYERS = """
@@ -1029,15 +1055,27 @@ SET_ODDS_PLAYERS = """
     SET player_id = found.player_id
     FROM (
         SELECT unnest(CAST(? AS VARCHAR[])) AS game_id, unnest(CAST(? AS VARCHAR[])) AS name,
-               unnest(CAST(? AS INTEGER[])) AS player_id
+               unnest(CAST(? AS INTEGER[])) AS was, unnest(CAST(? AS INTEGER[])) AS player_id
     ) AS found, market.odds_snapshots AS snapshot
-    WHERE odds.snapshot_id = snapshot.snapshot_id
+    WHERE odds.snapshot_id BETWEEN ? AND ?
+      AND odds.snapshot_id = snapshot.snapshot_id
+      AND snapshot.market_set = 'props'
       AND snapshot.game_id = found.game_id
       AND odds.player_name = found.name
-      AND odds.player_id IS DISTINCT FROM found.player_id
+      AND odds.player_id IS NOT DISTINCT FROM found.was
 """
 
-DELETE_ID_MAP = "DELETE FROM ref.id_map WHERE entity_type = ? AND source = ?"
+# The names of one source, each with the player it means, the nearest player and how it was matched.
+ID_MAP = """
+    SELECT source_id, nba_id, suggested_nba_id, match_method
+    FROM ref.id_map
+    WHERE entity_type = ? AND source = ?
+"""
+
+DELETE_ID_MAP = """
+    DELETE FROM ref.id_map
+    WHERE entity_type = ? AND source = ? AND source_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
+"""
 
 INSERT_ID_MAP = _insert_lists(
     "ref.id_map",
