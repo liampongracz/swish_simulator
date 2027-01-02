@@ -189,7 +189,7 @@ design.
 | `load_lineups.py` | Reads a day's copies in order and writes a team's entry each time it changes. |
 | `builders/actual_lineups.py` | Writes each loaded game's actual lineup, from its box score. |
 | `builders/recovered_lineups.py` | Writes a confirmed five and active list from the box score, dated 20 minutes before the tip, for each team whose own the file doesn't have from before the tip. |
-| `builders/player_names.py` | Gives each row of an injury report and each prop price its player, from the players the team or the game's two teams have listed, and keeps `ref.id_map` with the names that wait for review. Matches every name, or those of the games it is given. |
+| `builders/player_names.py` | Gives each row of an injury report and each prop price its player, from the players the team or the game's two teams have listed and, failing that, those a live roster or the transaction log brought to them, and keeps `ref.id_map` with the names that wait for review. Matches every name, or those of the games it is given. |
 | `sources/odds.py` | The odds reader: the games in one response from The Odds API, each with its prices as columns, and what was left out. |
 | `load_odds.py` | Ties each game a response lists to its game, and writes a snapshot and its prices for each one that hadn't started. A long work list is read by several processes at once. |
 | `builders/snapshot_labels.py` | Removes the snapshots taken after a game's real tip, and labels each game's morning, afternoon, pre-tip and closing snapshots. |

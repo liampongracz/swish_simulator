@@ -35,6 +35,8 @@ from tests.parsers.helpers import (
     list_in_box_score,
     list_in_lineup,
     list_players,
+    log_move,
+    pull_roster,
     raw,
     rows,
     save,
@@ -42,7 +44,7 @@ from tests.parsers.helpers import (
     schedule_game,
 )
 
-SIXERS, PISTONS, BULLS = 1610612755, 1610612765, 1610612741
+SIXERS, PISTONS, BULLS, SPURS = 1610612755, 1610612765, 1610612741, 1610612759
 # Phoenix at Philadelphia, the same evening as San Antonio at Houston and on the same injury report.
 SUNS_SIXERS = SavedGame("0022500613", 2025, date(2026, 1, 20), SUNS, SIXERS, 0, 116, 110)
 # Three games of the season before, each with a player its home or away team listed that night:
@@ -319,6 +321,98 @@ def test_a_player_of_two_seasons_before_is_not_looked_for(paths: Paths) -> None:
     build(paths, [INJURIES])
 
     assert players_of(paths, INJURY_PLAYERS)["Williams, Mark"] is None
+
+
+# Who came to a team is known before a game of the team lists him.
+
+VANVLEET = REPORTED["VanVleet, Fred"]
+
+
+@pytest.mark.parametrize("kind", ["signing", "trade", "claim"])
+def test_a_move_to_the_team_gives_a_players_first_night_his_name(
+    paths: Paths, rules: OddsSettings, kind: str
+) -> None:
+    save_spurs_rockets(paths)
+    load_report(paths)
+    load_props(paths, rules)
+    log_move(paths, ROCKETS, VANVLEET, SPURS_ROCKETS.day, kind)
+    log_move(paths, ROCKETS, KEVIN_DURANT, SPURS_ROCKETS.day, kind)
+
+    build(paths)
+
+    found = players_of(paths, INJURY_PLAYERS)
+    assert {name for name, player_id in found.items() if player_id} == {"VanVleet, Fred"}
+    assert found["VanVleet, Fred"] == VANVLEET
+    assert players_of(paths, PROP_PLAYERS)["Kevin Durant"] == KEVIN_DURANT
+
+
+def test_a_roster_fetched_live_gives_opening_night_its_names(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_props(paths, rules)
+    everyone = game_players(SPURS_ROCKETS)
+    for player_id in everyone:
+        pull_roster(paths, ROCKETS, player_id, datetime(2025, 10, 21, 10, tzinfo=UTC))
+
+    built = build(paths, [ODDS])
+
+    assert built.sources[ODDS].waiting == [] and built.sources[ODDS].rows_without == 0
+    assert set(players_of(paths, PROP_PLAYERS).values()) <= set(everyone)
+
+
+def test_a_move_of_another_season_or_one_the_log_took_back_names_nobody(paths: Paths) -> None:
+    save_spurs_rockets(paths)
+    load_report(paths)
+    vassell, eason, adams = (REPORTED[name] for name in ("Vassell, Devin", "Eason, Tari", "Adams, Steven"))
+    # A season starts on July 1, so the last day of June belongs to the one before. He came to the team
+    # he is printed under then, and a player of the season before is looked for among every team's.
+    log_move(paths, ROCKETS, adams, date(2024, 6, 30))
+    log_move(paths, ROCKETS, eason, SPURS_ROCKETS.day, withdrawn=True)
+    log_move(paths, ROCKETS, VANVLEET, SPURS_ROCKETS.day, "waiver")
+    log_move(paths, ROCKETS, vassell, date(2025, 7, 1))
+
+    build(paths, [INJURIES])
+
+    found = players_of(paths, INJURY_PLAYERS)
+    assert {name for name, player_id in found.items() if player_id} == {"Vassell, Devin"}
+
+
+def test_a_player_who_came_to_the_team_never_competes_with_one_a_game_has_listed(paths: Paths) -> None:
+    # Two Steven Adams: one in Houston's box score, and one who was there for a camp.
+    save_spurs_rockets(paths)
+    load_report(paths)
+    list_players(paths, {1: "Steven Adams"})
+    list_in_box_score(paths, SPURS_ROCKETS, ROCKETS, REPORTED["Adams, Steven"])
+    log_move(paths, ROCKETS, 1, date(2025, 9, 20))
+
+    build(paths, [INJURIES])
+
+    assert players_of(paths, INJURY_PLAYERS)["Adams, Steven"] == REPORTED["Adams, Steven"]
+
+
+def test_a_player_missing_from_the_nbas_lists_goes_by_his_line_and_is_named_without_one(paths: Paths) -> None:
+    # David Jones Garcia has no row in ref.players here, and the seed file calls him David Jones.
+    save_spurs_rockets(paths)
+    load_report(paths)
+    jones = REPORTED["Jones Garcia, David"]
+    rows(paths, "DELETE FROM ref.players WHERE player_id = ? RETURNING player_id", jones)
+    list_in_box_score(paths, SPURS_ROCKETS, SPURS, jones)
+    rows(
+        paths,
+        "UPDATE pregame.injury_reports SET player_name_raw = 'Jones, Dave' "
+        "WHERE player_name_raw = 'Jones Garcia, David' RETURNING game_id",
+    )
+
+    named = build(paths, [INJURIES])
+
+    nearest = waiting(named.sources[INJURIES].waiting, "Jones, Dave")
+    assert (nearest.suggested, nearest.suggested_name) == (jones, "David Jones")
+    assert named.nameless == []
+
+    rows(paths, "DELETE FROM ref.player_names WHERE player_id = ? RETURNING name", jones)
+    unnamed = build(paths, [INJURIES])
+
+    assert waiting(unnamed.sources[INJURIES].waiting, "Jones, Dave").suggested is None
+    assert unnamed.nameless == [jones]
 
 
 # The seed file gives a player the other names a source prints for him.

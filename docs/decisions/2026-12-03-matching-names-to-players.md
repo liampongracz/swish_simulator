@@ -56,8 +56,14 @@ too: 1,139 players.
 
 | Where the name is | Who it could mean |
 | --- | --- |
-| On an injury report, under a team | The players that team has listed in that season, in its box scores and its lineups. Failing that, everyone any team listed in that season or the one before |
-| In the prop odds of a game | The players the game's two teams have listed in that season |
+| On an injury report, under a team | The players that team has listed in that season, in its box scores and its lineups. Failing that, those who came to the team that season. Failing that, everyone any team listed in that season or the one before, and then everyone who came to any team |
+| In the prop odds of a game | The players the game's two teams have listed in that season. Failing that, those who came to either |
+
+*Changed 2027-01-02.* A player came to a team when a roster fetched live has him or the transaction log
+has his signing, trade or claim. Those were not looked at before, so a traded player's afternoon prices
+of his first night had no player, and on opening night neither did anyone outside the expected fives.
+They come after the players a game has listed and are looked at only when none of those fits, so a name
+that was matched before is matched to the same player now.
 
 **It is matched when exactly one of them fits**, by the first of these that fits anyone:
 
@@ -103,7 +109,9 @@ name could mean.
   transaction log and the times each move could first be known. Until then a team's players are
   everyone it listed in the season. The cost: a player's first prop prices with a new team have no
   player until a lineup or a box score lists him there, which is at the latest the next morning, and
-  the rows already loaded get him then.
+  the rows already loaded get him then. *Changed 2027-01-02:* the transaction log and the rosters
+  fetched live are read as well, which closes that gap. They are read directly and not from
+  `ref.rosters`, because the rosters builder reads the players these names were matched to.
 - **Names are matched after the load, by a builder.** A name matched later, by a new box score or a
   new line, has to reach the rows loaded before, so every name is looked at again on each run. On a
   made-up database with 54 million prices that took 13 seconds the first time and under 3 afterwards.
@@ -127,11 +135,16 @@ never played, and `J. Green` and `J. Williams`.
 ## Still open
 
 - **`ref.players` should have a row for every player in a box score.** The 19 it lacks are matched
-  through the seed file for now. The reference parser could take them from the box scores.
+  through the seed file for now. The reference parser could take them from the box scores. *Changed
+  2027-01-02:* a player it lacks now goes by the first of his lines in the seed file, so a name near his
+  shows him as the nearest player, which it couldn't before. `swish parse names` says when a game lists
+  a player who has neither a row nor a line. The gap doesn't grow: since December each team's roster is
+  fetched every morning, and a player on one gets a row that day.
 - **Four names wait for review and will stay there**: two players on the injury reports who never
   appeared in a game, and two names in the props that two players fit.
 - **The real loader has not run on the laptop.** The figures above come from the matcher run over
   every stored name there, with the players taken from the box scores. `swish parse names` will say
   the same once the tables are loaded, or show what differs.
 - **Rosters over time** (`ref.rosters`, with the transaction log) is not built. Name matching will read
-  it once it is.
+  it once it is. *Changed 2027-01-02:* it is built, and name matching reads the two tables under it, as
+  said above.

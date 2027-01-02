@@ -374,6 +374,29 @@ def list_in_lineup(paths: Paths, game: SavedGame, team_id: int, player_id: int) 
         )
 
 
+def log_move(
+    paths: Paths, team_id: int, player_id: int, day: date, kind: str = "signing", *, withdrawn: bool = False
+) -> None:
+    """Put a move to a team into ref.transactions, as the transaction log's parser would."""
+    with visit(paths) as db:
+        db.execute(
+            "INSERT INTO ref.transactions (log_group, team_id, player_id, move_date, kind, description, "
+            "known_at, is_backfill, withdrawn_at, source, source_file_id, parser_version, loaded_at) "
+            "VALUES (?, ?, ?, ?, ?, '', ?, false, ?, 'nba_stats', 0, 1, ?)",
+            [f"{kind} {day}", team_id, player_id, day, kind, NOW, NOW if withdrawn else None, NOW],
+        )
+
+
+def pull_roster(paths: Paths, team_id: int, player_id: int, known_at: datetime) -> None:
+    """Put a player into a team's roster as it was fetched live, as the reference parser would."""
+    with visit(paths) as db:
+        db.execute(
+            "INSERT INTO ref.roster_pulls (team_id, known_at, player_id, source, source_file_id, "
+            "parser_version, loaded_at) VALUES (?, ?, ?, 'nba_stats', 0, 1, ?)",
+            [team_id, known_at, player_id, NOW],
+        )
+
+
 def list_gap(paths: Paths, game: SavedGame, endpoint: str, kind: str, source: str = "nba_stats") -> None:
     """Add a file to the list of known gaps, in the database's copy of it."""
     with visit(paths) as db:

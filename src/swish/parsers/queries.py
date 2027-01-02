@@ -1019,6 +1019,20 @@ TEAM_LISTS = """
     JOIN core.games AS game USING (game_id)
 """
 
+# The players who came to each team in a season, before a game of it lists them: on a roster that was
+# fetched live, or signed, traded for or claimed in the transaction log. A season starts on July 1.
+TEAM_ARRIVALS = """
+    SELECT DISTINCT year(day) - CAST(month(day) < 7 AS INTEGER) AS season, team_id, player_id
+    FROM (
+        SELECT CAST(known_at AT TIME ZONE 'America/New_York' AS DATE) AS day, team_id, player_id
+        FROM ref.roster_pulls
+        UNION ALL
+        SELECT move_date, team_id, player_id
+        FROM ref.transactions
+        WHERE kind IN ('signing', 'trade', 'claim') AND withdrawn_at IS NULL
+    ) AS arrived
+"""
+
 
 def _injury_names(which: str = "") -> str:
     return f"""

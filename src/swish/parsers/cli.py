@@ -697,6 +697,12 @@ def names_command(context: typer.Context) -> None:
             "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
             "then run `swish db seed` and `swish parse names`."
         )
+    if built.nameless:
+        who = ", ".join(str(player_id) for player_id in built.nameless[:NAMED])
+        typer.echo(
+            f"{_many(len(built.nameless), 'player')} listed for a game with no name in ref.players or in the "
+            f"seed file, so nothing printed can be matched: {who}."
+        )
     report_run(
         rows=sum(found.rows_changed for found in built.sources.values()),
         message=f"{_many(sum(found.names for found in built.sources.values()), 'name')} looked at",
