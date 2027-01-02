@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from swish.common import clone_file, files, write_whole
+from swish.common import add_lines, clone_file, files, write_whole
 
 
 def a_cp(folder: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
@@ -180,3 +180,27 @@ def test_the_mark_of_a_file_taken_off_the_disk_is_read_from_its_flags(flags: int
 @pytest.mark.skipif(sys.platform == "darwin", reason="a Mac's files have the field")
 def test_a_disk_without_such_a_mark_has_every_file(tmp_path: Path) -> None:
     assert files.is_dataless(tmp_path.stat()) is False
+
+
+def test_lines_are_added_whole_after_half_a_line_and_by_a_drive_that_takes_a_few_bytes_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "state" / "log.jsonl"
+    add_lines(file, "one\n")
+    with file.open("a") as left:
+        left.write('{"cut sho')
+    flushed: list[int] = []
+    write, flush = os.write, os.fsync
+    monkeypatch.setattr(os, "write", lambda handle, data: write(handle, data[:3]))
+
+    def fsync(handle: int) -> None:
+        flushed.append(file.stat().st_size)
+        flush(handle)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    add_lines(file, "two\nthrée\n")
+    assert file.read_text().splitlines() == ["one", '{"cut sho', "two", "thrée"]
+    # All of it was on the drive before the call came back.
+    assert flushed == [file.stat().st_size]
+    add_lines(file, "four\n", flushed=False)
+    assert len(flushed) == 1 and file.read_text().endswith("thrée\nfour\n")

@@ -2,16 +2,21 @@
 
 The page shows the current day only. The day's assignments appear at about 9 AM Eastern and are
 sometimes changed, and the time they were posted can't be recovered afterwards. So the page is asked
-for every ten minutes from 8:45 AM until it shows the day, and then once an hour until the first tip.
-A copy is saved only when the page has changed.
+for every ten minutes from 8:45 AM until it shows the day's crews, and then once an hour until the first
+tip. A copy is saved only when the page has changed.
 
-Nobody has measured this page yet, so the check is a loose one: the page has to show the day's date
-somewhere, written in any of the usual ways. The first game day shows whether that holds.
+At 8:45 AM the page already has the day's date over a table with no rows, and it did on 41 of the 341
+copies saved up to the end of 2026. So the check wants all three: the NBA's own section, under its
+heading, the day's date in it, and at least one official. It reads the page as text and not by its
+markup, so a page that is laid out anew is still saved. The parser is the strict one.
 """
 
-from collections.abc import Sequence
+import html
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+from itertools import zip_longest
 
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Check, Job
@@ -40,6 +45,15 @@ _MONTHS = (
 )
 
 
+# The heading of the NBA's section, and those of other leagues, which end in the same two words.
+_HEADING = re.compile(r"\b(nba|g league|wnba|summer league) referee assignments\b")
+_NBA_HEADING = "nba"
+# An official as the page names one: Scott Foster (#48).
+_OFFICIAL = re.compile(r"\(# ?\d+\)")
+# What of a page is not text: its scripts and styles whole, and every tag.
+_NOT_TEXT = re.compile(r"<(script|style)\b.*?</\1\s*>|<[^>]*>", re.DOTALL)
+
+
 def ways_to_write(day: date) -> list[str]:
     """The ways a page might write a date, in lower case: november 18, 2026, 11/18/2026 and so on."""
     month, short = (name.lower() for name in _MONTHS[day.month - 1])
@@ -53,16 +67,33 @@ def ways_to_write(day: date) -> list[str]:
     return ways
 
 
+def _nba_sections(content: bytes) -> Iterator[str]:
+    """The text from each place the page names the NBA's assignments to the next league's. The first can
+    be a link in a menu, with nothing after it."""
+    page = html.unescape(_NOT_TEXT.sub(" ", content.decode("utf-8", errors="replace").lower()))
+    page = " ".join(page.split())
+    headings = list(_HEADING.finditer(page))
+    for heading, following in zip_longest(headings, headings[1:]):
+        if heading.group(1) == _NBA_HEADING:
+            yield page[heading.end() : following.start() if following is not None else len(page)]
+
+
 def check(day: date) -> Check:
-    """The page shows the day's date."""
-    ways = ways_to_write(day)
+    """The NBA's section shows the day's date and at least one official."""
+    # A date stands by itself, so 1/2/2026 isn't found in 11/2/2026.
+    dated = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, ways_to_write(day)))})(?!\w)")
 
     def passes(content: bytes) -> str | None:
-        page = " ".join(content.decode("utf-8", errors="replace").lower().split())
-        if not page:
+        if not content.strip():
             return "it is empty"
-        if not any(way in page for way in ways):
+        sections = list(_nba_sections(content))
+        if not sections:
+            return "it has no section of NBA referee assignments"
+        of_the_day = [section for section in sections if dated.search(section)]
+        if not of_the_day:
             return f"it doesn't show {day:%B} {day.day}, {day.year}, so the day's assignments aren't posted"
+        if not any(_OFFICIAL.search(section) for section in of_the_day):
+            return f"it lists no officials for {day:%B} {day.day}, {day.year} yet"
         return None
 
     return passes

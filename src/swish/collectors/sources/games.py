@@ -52,7 +52,7 @@ def _game_of(content: bytes, key: str, game_id: str) -> tuple[Any, str | None]:
     """The part of a response that holds the game, or the reason the response is turned down."""
     try:
         whole = json.loads(content)
-    except json.JSONDecodeError:
+    except ValueError:
         return None, _NOT_JSON
     game = whole.get(key) if isinstance(whole, dict) else None
     if not isinstance(game, dict):
@@ -202,7 +202,7 @@ def rotation_check(game_id: str) -> Check:
     def check(content: bytes) -> str | None:
         try:
             whole = json.loads(content)
-        except json.JSONDecodeError:
+        except ValueError:
             return _NOT_JSON
         tables = whole.get("resultSets") if isinstance(whole, dict) else None
         if not isinstance(tables, list):

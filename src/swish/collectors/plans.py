@@ -18,19 +18,17 @@ log in the database, ops.pulls, is loaded from them and can be rebuilt from them
 
 import fcntl
 import json
-import os
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from swish.archive import Pull
 from swish.collectors.errors import CollectorError
-from swish.common import Paths, write_whole
+from swish.common import Paths, add_lines, write_whole
 
 PLAN_SUFFIX = ".json"
 ATTEMPTS_SUFFIX = ".attempts.jsonl"
@@ -285,29 +283,41 @@ def mark_complete(paths: Paths, day: date) -> None:
 
 
 def record_attempt(paths: Paths, day: date, attempt: Attempt) -> None:
-    """Add one try to the day's attempts file. Whole lines are added, so two programs never mix theirs."""
+    """Add one try to the day's attempts file, and have it on the drive before this returns.
+
+    The archive's files are on the drive when they are saved. A try that wasn't would leave a snapshot
+    that was fetched and paid for looking as if nobody had asked, and it would be bought again.
+    """
     file = paths.writable(paths.attempts_file(day))
-    line = json.dumps(attempt.model_dump(mode="json"), ensure_ascii=False) + "\n"
-    handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(handle, line.encode("utf-8"))
-    finally:
-        os.close(handle)
+    add_lines(file, json.dumps(attempt.model_dump(mode="json"), ensure_ascii=False) + "\n")
+
+
+def _attempt_in(line: str) -> Attempt | None:
+    """The try a line of an attempts file records, or None.
+
+    A program that lost power can leave half a line, and the next one used to add its own straight after
+    it. So when a line can't be read whole, what starts at a later brace may still be a whole try.
+    """
+    start = line.find("{")
+    while start >= 0:
+        try:
+            return Attempt.model_validate_json(line[start:])
+        except ValidationError:
+            start = line.find("{", start + 1)
+    return None
 
 
 def read_attempts(paths: Paths, day: date) -> dict[int, list[Attempt]]:
     """Every try at the day's pulls, by pull ID, oldest first."""
     found: dict[int, list[Attempt]] = {}
-    file: Path = paths.attempts_file(day)
     try:
-        lines = file.read_text().splitlines()
+        # A line cut short inside a letter of more than one byte is no reason not to read the others.
+        text = paths.attempts_file(day).read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return found
-    for line in lines:
-        try:
-            attempt = Attempt.model_validate_json(line)
-        except ValidationError:
-            # A line cut short by a crash. The try it recorded is lost, and the pull is tried again.
-            continue
-        found.setdefault(attempt.pull_id, []).append(attempt)
+    for line in text.split("\n"):
+        attempt = _attempt_in(line)
+        # A line with no whole try in it was cut short. The try is lost, and the pull is tried again.
+        if attempt is not None:
+            found.setdefault(attempt.pull_id, []).append(attempt)
     return found

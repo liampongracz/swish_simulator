@@ -4,6 +4,7 @@ import fcntl
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,7 @@ from swish.collectors import daily, planner, plans, timed
 from swish.collectors.fetcher import Answer, Fetcher, NoAnswerError, Result
 from swish.collectors.planner import Status
 from swish.collectors.timed import TimedReport
+from swish.common import EASTERN
 from tests.collectors.helpers import (
     DAILY,
     SETTINGS,
@@ -22,6 +24,7 @@ from tests.collectors.helpers import (
     injury_report,
     lineups_file,
     referee_page,
+    schedule_file,
     two_games_a_day,
 )
 from tests.helpers import FakeClock, repo_paths
@@ -398,6 +401,37 @@ def test_a_watch_on_a_day_without_games_fetches_reports_until_the_collecting_day
     assert eastern(17, 6, 0) <= time.now() < eastern(17, 6, 2)
     # It slept between reports and did not spin: about one run for each report.
     assert len(runs) <= 100
+
+
+@pytest.mark.parametrize(
+    ("saturday", "reports"), [(date(2026, 10, 31), 100), (date(2027, 3, 13), 92)], ids=["back", "forward"]
+)
+def test_a_watch_over_the_night_the_clocks_change_ends_at_six_with_every_report(
+    home: Path, transport: SavedResponses, saturday: date, reports: int
+) -> None:
+    def no_games(whole: dict[str, Any]) -> None:
+        whole["leagueSchedule"]["gameDates"] = [
+            each
+            for each in whole["leagueSchedule"]["gameDates"]
+            if not each["gameDate"].startswith(f"{saturday:%m/%d/%Y}")
+        ]
+
+    transport.schedule = changed(schedule_file(), no_games)
+    end = datetime(saturday.year, saturday.month, saturday.day, 6, tzinfo=EASTERN) + timedelta(days=1)
+    time = FakeClock(end - timedelta(days=1) + timedelta(minutes=5))
+    morning(home, transport, time)
+    started: list[datetime] = []
+    runs = timed.watch(
+        repo_paths(home),
+        DAILY,
+        TIMED,
+        fetcher(home, transport, time),
+        time,
+        on_start=lambda report, until: started.append(until),
+    )
+    assert started == [end]
+    assert kinds(runs[-1]) == {"injuries": Counter({Status.DONE: reports})}
+    assert end <= time.now() < end + timedelta(minutes=2)
 
 
 def test_a_watch_does_not_spin_while_a_page_keeps_failing(home: Path, transport: SavedResponses) -> None:

@@ -4,7 +4,7 @@ import random
 import subprocess
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -290,3 +290,43 @@ def test_a_host_says_when_it_can_next_be_asked_without_waiting(home: Path) -> No
     assert until is not None and stats.ready_at() == until
     clock.advance(3601)
     assert stats.ready_at() is None
+
+
+def test_another_program_can_call_the_host_while_one_waits_out_a_long_gap(home: Path) -> None:
+    paths = repo_paths(home)
+    clock = FakeClock()
+    slow = stats_host(paths, clock, STEADY.model_copy(update={"min_gap_seconds": 60, "max_gap_seconds": 60}))
+    quick = stats_host(paths, clock)
+    with slow.turn():
+        pass
+    asked_at: list[datetime] = []
+    sleep = clock.sleep
+
+    def the_other_calls_meanwhile(seconds: float) -> None:
+        sleep(seconds)
+        if seconds > 50 and not asked_at:
+            # The lock is free while this one waits. Held, this would never come back.
+            with quick.turn():
+                asked_at.append(clock.now())
+
+    clock.sleep = the_other_calls_meanwhile  # type: ignore[method-assign]
+    with slow.turn():
+        # The gap runs from the other program's request as well.
+        assert clock.now() == asked_at[0] + timedelta(seconds=60)
+
+
+def test_a_host_that_works_again_is_no_longer_marked_as_stopped(home: Path) -> None:
+    clock = FakeClock()
+    stats = stats_host(repo_paths(home), clock)
+    until = [stats.failed() for _ in range(3)][-1]
+    assert until is not None
+    clock.advance(3601)
+    # A failure after the stop leaves the mark, since the host has kept failing.
+    stats.failed()
+    assert stats.state().stopped_until == until
+    stats.succeeded()
+    assert stats.state() == HostState()
+    # Weeks later one request times out. Nothing says that the host was ever stopped.
+    clock.advance(20 * 86400)
+    stats.failed()
+    assert stats.state() == HostState(failures_in_a_row=1)

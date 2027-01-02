@@ -23,6 +23,7 @@ from tests.collectors.helpers import (
     SETTINGS,
     TIMED,
     SavedResponses,
+    another_backfill,
     eastern,
     endpoint_of,
     odds_event_id,
@@ -722,3 +723,19 @@ def test_the_command_ends_with_an_error_when_a_call_fails(home: Path, command: S
     output = run("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY, code=1)
     assert f"Stopped at 2026-11-13: {ODDS_HOST} answered 401 (OUT_OF_USAGE_CREDITS)." in output
     assert "Run the same command again to carry on." in output
+
+
+def test_a_second_backfill_of_odds_is_refused_before_it_spends_and_a_dry_run_is_not(
+    home: Path, command: SavedResponses
+) -> None:
+    with_key(home)
+    command.odds.remaining = 100_000
+    run("schedule")
+    command.requests.clear()
+    with another_backfill(repo_paths(home), "odds"):
+        output = run("backfill", "odds", "--spend", *FRIDAY_ONLY, code=1)
+        assert "Another program is already running the odds backfill in test, and two at once" in output
+        assert "42 to buy for 1,260 credits" in run("backfill", "odds", "--dry-run", *FRIDAY_ONLY)
+    assert command.requests == []
+    # The lock ends with the program that held it.
+    assert "42 saved" in run("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY)

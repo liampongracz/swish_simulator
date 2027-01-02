@@ -22,7 +22,11 @@ without a person:
    person should look before the list grows by that much.
 4. **Asking once more, much later.** A file listed as unavailable is asked for again every few months.
    If the NBA has repaired it, the audit says the row no longer holds: one swish listed is taken off
-   again here, and one a person listed is named in the morning message.
+   again here, and one a person listed is named in the morning message. A file that came after all with
+   something wrong in it is listed for that instead.
+5. **Fetching the stand-in.** A file that is listed needs the other file that has what it lacks, such as
+   the live box score for a summary with no duration. The morning's plan asks for it on the days a
+   game's own files are pulled. For a file listed later than that, it is asked for here.
 
 Everything is worked out from the archive: a file's answers are the copies of it there, good or turned
 down, so nothing is remembered between runs but the list itself. Only the environment that keeps the
@@ -30,10 +34,10 @@ archive of record asks again or lists. In dev nothing here does anything.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
-from swish.archive import Companion, game_label, saved_on
+from swish.archive import Companion, game_label, saved_copy, saved_on
 from swish.collectors import audit, gaps
 from swish.collectors.gaps import Gap, Kind
 from swish.collectors.plans import PlannedPull
@@ -80,12 +84,27 @@ class Open:
         return Kind.UNAVAILABLE if self.problem is None else audit.kind_of(self.problem)
 
 
+@dataclass(frozen=True)
+class Repaired:
+    """A row that says a file is unavailable, once the archive holds a copy of it that passed its check."""
+
+    gap: Gap
+    # What the audit finds wrong with the copy. None when it is whole.
+    problem: str | None
+
+    @property
+    def why(self) -> str:
+        return audit.came_after_all(self.problem)
+
+
 @dataclass
 class Settled:
     """What a run added to swish's own part of the list of known gaps, and what it took off."""
 
     listed: list[Gap] = field(default_factory=list)
     withdrawn: list[Gap] = field(default_factory=list)
+    # Files that were listed as unavailable and came with something wrong, as they are listed now.
+    replaced: list[Gap] = field(default_factory=list)
     # How many files had had their days of asking and were not listed, because too many were open.
     held_back: int = 0
 
@@ -218,6 +237,31 @@ def _last_asked(paths: Paths, gap: Gap, season: str) -> date:
     return max([gap.checked_on, *_days(copies)])
 
 
+def _stand_ins(
+    paths: Paths,
+    schedules: Sequence[Schedule],
+    known: gaps.Gaps,
+    span: tuple[date, date],
+    asked_today: set[tuple[str, str, str]],
+    start: datetime,
+    end: datetime,
+) -> list[PlannedPull]:
+    """A pull of the stand-in for each listed file of the season that has one, while the archive holds
+    no good copy of it. A file is often listed only after a week of asking, when the days that fetch its
+    game's own files are long done."""
+    played = {game.game_id: game for game in games.games_between(schedules, *span)}
+    found = []
+    for gap in known.rows:
+        game, file = played.get(gap.game_id), games.STAND_INS.get((gap.source, gap.endpoint))
+        if game is None or file is None or (file.source, file.endpoint, game.game_id) in asked_today:
+            continue
+        if saved_copy(paths, games.job_for(game, file).pull) is not None:
+            continue
+        label = game_label(game.away, game.home, game.game_id)
+        found.append(_pull(file, game.game_id, game.day, game.season, label, RECHECK, start, end))
+    return found
+
+
 def planned(
     paths: Paths,
     day: date,
@@ -257,9 +301,13 @@ def planned(
             if len(pulls) >= room:
                 break
 
+    known = gaps.load(paths)
+    if span is not None:
+        pulls.extend(_stand_ins(paths, schedules, known, span, asked_today, start, end))
+
     room = rules.reask_at_most - sum(1 for pull in existing if pull.reason == REASK)
     due: list[tuple[date, Gap, str]] = []
-    for gap in gaps.load(paths).rows:
+    for gap in known.rows:
         if gap.kind is not Kind.UNAVAILABLE or (gap.source, gap.endpoint) not in _FILES:
             continue
         if gap.file in asked_today or " at " not in gap.game:
@@ -288,12 +336,16 @@ def ready(open_now: Sequence[Open], rules: GapSettings) -> list[Open]:
     return [each for each in open_now if len(each.asked_on) >= rules.list_after_days]
 
 
-def repaired(paths: Paths, schedules: Sequence[Schedule]) -> list[Gap]:
-    """The rows listed as unavailable whose file the archive now holds a good copy of, in any season.
+def repaired(paths: Paths, schedules: Sequence[Schedule]) -> list[Repaired]:
+    """The rows listed as unavailable whose file the archive now holds a copy of that passed its check,
+    in any season, each with what the audit finds wrong with that copy.
 
     The audit finds these for the season it reads. A file of an older season is only ever fetched by
-    the pull that asks again after a long while, and this is where its answer is noticed.
+    the pull that asks again after a long while, and this is where its answer is noticed. The check of a
+    file can't see that little of the game was measured, so the audit looks at the copy before the row
+    goes: without the row its zeros would be read as real.
     """
+    listed = {game.game_id: game for season in schedules for game in season.games}
     found = []
     for gap in gaps.load(paths).rows:
         if gap.kind is not Kind.UNAVAILABLE or (gap.source, gap.endpoint) not in _FILES:
@@ -301,7 +353,12 @@ def repaired(paths: Paths, schedules: Sequence[Schedule]) -> list[Gap]:
         season = schedule.season_of(gap.game_date, schedules)
         good = saved_on(paths, gap.source, gap.endpoint, season, gap.game_date)
         if any(copy.game_id == gap.game_id for copy in good):
-            found.append(gap)
+            game = listed.get(gap.game_id)
+            if game is None:
+                away, _, home = gap.game.partition(" at ")
+                game = Game(gap.game_id, season, gap.game_date, away, home, schedule.FINISHED)
+            file = _FILES[gap.source, gap.endpoint]
+            found.append(Repaired(gap, audit.problem_in(paths, game, file)))
     return found
 
 
@@ -333,37 +390,56 @@ def _gap(each: Open, today: date) -> Gap:
     )
 
 
+def _instead(paths: Paths, each: Repaired, season: str, today: date) -> tuple[Gap, tuple[date, ...]]:
+    """The row for a file that came after all with something wrong in it, in place of the one that says
+    it is unavailable, and the days it was asked for."""
+    assert each.problem is not None
+    gap = each.gap
+    asked_on = _days(answers(paths, gap.source, gap.endpoint, season, gap.game_date, gap.game_id))
+    reason = (
+        f"{_sentence(each.problem)}. It was listed as unavailable until the NBA answered with this copy, on "
+        f"{asked_on[-1]}. Listed by swish."
+    )
+    return replace(gap, kind=audit.kind_of(each.problem), reason=reason, checked_on=today), asked_on
+
+
 def settle(
     paths: Paths, schedules: Sequence[Schedule], today: date, rules: GapSettings, now: datetime
 ) -> Settled:
     """Bring swish's own part of the list of known gaps up to date, once a run has fetched its pulls.
 
-    A row of it that no longer holds is taken off. An open file that has been answered on enough
-    different days is added, unless too many are open at once. A row a person listed is never touched.
+    A row of it that no longer holds is taken off. One that said a file is unavailable, which then came
+    with something wrong in it, is replaced by a row that says what is wrong. An open file that has been
+    answered on enough different days is added, unless too many are open at once. A row a person listed
+    is never touched.
     """
     settled = Settled()
     if not paths.keeps_the_record:
         return settled
     span = window(schedules, today)
     report = audit.audit(paths, *span) if span is not None else None
-    gone: set[tuple[str, str, str]] = set()
+    dealt_with: set[tuple[str, str, str]] = set()
+    for each in repaired(paths, schedules):
+        if not each.gap.automatic:
+            continue
+        dealt_with.add(each.gap.file)
+        if each.problem is None:
+            gaps.withdraw(paths, each.gap, each.why, now)
+            settled.withdrawn.append(each.gap)
+        else:
+            season = schedule.season_of(each.gap.game_date, schedules)
+            gap, asked_on = _instead(paths, each, season, today)
+            settled.replaced.append(gaps.list_automatically(paths, gap, asked_on, now))
     for stale in report.stale if report is not None else ():
-        if stale.gap.automatic:
+        if stale.gap.automatic and stale.gap.file not in dealt_with:
             gaps.withdraw(paths, stale.gap, stale.why, now)
             settled.withdrawn.append(stale.gap)
-            gone.add(stale.gap.file)
-    for gap in repaired(paths, schedules):
-        if gap.automatic and gap.file not in gone:
-            gaps.withdraw(
-                paths, gap, "it is listed as unavailable, and the archive now holds a good copy", now
-            )
-            settled.withdrawn.append(gap)
     if report is None:
         return settled
     open_now = open_files(paths, report)
     if too_many(open_now, rules):
         settled.held_back = len(ready(open_now, rules))
         return settled
-    for each in ready(open_now, rules):
-        settled.listed.append(gaps.list_automatically(paths, _gap(each, today), each.asked_on, now))
+    for waited in ready(open_now, rules):
+        settled.listed.append(gaps.list_automatically(paths, _gap(waited, today), waited.asked_on, now))
     return settled

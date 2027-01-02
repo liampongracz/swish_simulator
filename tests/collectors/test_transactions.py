@@ -3,6 +3,7 @@ afternoon copy that is saved only when the log has changed."""
 
 import json
 from collections import Counter
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -109,6 +110,20 @@ def test_a_day_without_games_or_a_day_that_is_over_gets_no_afternoon_pull(home: 
     )
     mine = [pull for pull in quiet.pulls if pull.collector == transactions.COLLECTOR]
     assert [(pull.slot_at, pull.timed) for pull in mine] == [(eastern(13, 6), False)]
+
+    # So does a day whose only games are postponed.
+    off = replace(
+        schedule.read(two_games_a_day()),
+        games=tuple(
+            replace(game, tip_at=None, postponed=True) if game.day == FRIDAY else game
+            for game in schedule.read(two_games_a_day()).games
+        ),
+    )
+    called_off = planner.plan_day(
+        paths, FRIDAY, [off], DAILY, eastern(13, 6, 5), write=False, timed=TIMED, reference_rules=REFERENCE
+    )
+    timed_ones = {pull.collector for pull in called_off.pulls if pull.timed}
+    assert timed_ones == {"injuries"}
 
     # Without the timed rules, the pulls made at a set minute are not planned.
     games = [schedule.read(two_games_a_day())]

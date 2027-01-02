@@ -13,7 +13,8 @@ how to check it. For each job the fetcher:
 
 A host that wants a key gets it here and nowhere else. The collector's request only names the key. The
 fetcher takes it from the settings as the request is sent, so the key is never part of what is planned,
-saved, logged or printed.
+saved, logged or printed. A request with a key never follows a redirect, which would hand the key to
+whatever address the answer names.
 
 Nothing here decides which pulls are due. A collector in ``sources`` does that.
 """
@@ -21,6 +22,7 @@ Nothing here decides which pulls are due. A collector in ``sources`` does that.
 import heapq
 import json
 import logging
+import random
 import re
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
+from urllib.parse import quote, unquote_to_bytes
 
 import requests
 from pydantic import SecretStr
@@ -58,7 +61,8 @@ class Request:
     url: str
     params: Mapping[str, str] = field(default_factory=dict)
     headers: Mapping[str, str] = field(default_factory=dict)
-    # Off for a plain file whose host answers a missing one with a redirect, which is then the answer.
+    # Off for a plain file whose host answers a missing one with a redirect, which is then the answer. A
+    # request with a key never follows one, whatever this says.
     follow_redirects: bool = True
     # For a host that wants a key: the table in settings/config.toml that holds it, such as odds_api,
     # and the query parameter it is sent as. The collector fills in these two and never sees the key.
@@ -102,7 +106,7 @@ class WebTransport:
                 params=dict(request.params) | secrets,
                 headers=dict(request.headers),
                 timeout=timeout,
-                allow_redirects=request.follow_redirects,
+                allow_redirects=request.follow_redirects and not secrets,
             )
         except requests.Timeout:
             raise NoAnswerError(f"{request.host} gave no answer within {timeout:g} seconds") from None
@@ -197,9 +201,26 @@ def _error_code(content: bytes) -> str | None:
 
 
 def _repeats(secret: SecretStr, answer: Answer, headers: Mapping[str, str]) -> bool:
-    """Whether an answer holds the key that was sent, in its body or in a header that would be kept."""
+    """Whether an answer holds the key that was sent, in its body or in a header that would be kept: as it
+    is, in other capitals, or written the way an address or JSON writes letters that aren't plain."""
     key = secret.get_secret_value()
-    return key.encode() in answer.content or any(key in value for value in headers.values())
+    forms = {form.lower().encode() for form in (key, quote(key, safe=""), json.dumps(key)[1:-1])}
+    for text in (answer.content, *(value.encode() for value in headers.values())):
+        lower = text.lower()
+        # An address may write any letter as % and its number, so the text is looked at without those too.
+        plain = unquote_to_bytes(lower.replace(b"+", b" ")).lower() if b"%" in lower else lower
+        if any(form in lower for form in forms) or key.lower().encode() in plain:
+            return True
+    return False
+
+
+def _checked(job: Job, content: bytes) -> str | None:
+    """What a job's check says of a response. One the check can't even read is turned down like any other
+    bad one, so that it doesn't end the jobs after it."""
+    try:
+        return job.check(content)
+    except Exception as error:
+        return f"its check could not read it ({type(error).__name__})"
 
 
 class Fetcher:
@@ -212,18 +233,32 @@ class Fetcher:
         archive: Archive,
         transport: Transport,
         clock: Clock | None = None,
+        gaps: Mapping[str, tuple[float, float]] | None = None,
     ) -> None:
+        """``gaps`` are for a program that is to go slower than a host's own pace. For each host it
+        names, this program waits a time between the two after its own last request. Other programs keep
+        to the host's own gap and can call it meanwhile."""
         self._paths = paths
         self._settings = settings
         self._archive = archive
         self._transport = transport
         self._clock = clock or SystemClock()
+        self._chance = random.Random()
         self._hosts: dict[str, Host] = {}
+        self._gaps = dict(gaps or {})
+        # When this program's last request to each host ended.
+        self._asked_at: dict[str, datetime] = {}
         self._stopped: dict[str, datetime] = {}
 
     def stopped(self) -> dict[str, datetime]:
-        """The hosts this fetcher found stopped, and until when."""
+        """The hosts this fetcher found stopped and hasn't asked since, and until when."""
         return dict(self._stopped)
+
+    def _is_stopped(self, name: str) -> bool:
+        """Whether this fetcher found the host stopped, and the stop isn't over yet. A watch uses one
+        fetcher all day, so a stop ends here when it ends for everybody else."""
+        until = self._stopped.get(name)
+        return until is not None and self._clock.now() < until
 
     def ready_at(self, host_name: str) -> datetime | None:
         """The earliest time ``host_name`` can be asked without waiting, or None if that is now."""
@@ -271,7 +306,7 @@ class Fetcher:
                 if on_retry is not None:
                     on_retry(outcome)
             # Nothing waits out a stop: the jobs put aside for a stopped host end here.
-            for entry in [entry for entry in later if entry.job.request.host in self._stopped]:
+            for entry in [entry for entry in later if self._is_stopped(entry.job.request.host)]:
                 later.remove(entry)
                 ended(self._stopped_outcome(entry.job, entry.tries))
             heapq.heapify(later)
@@ -280,8 +315,9 @@ class Fetcher:
     def _try(self, job: Job, tries: int) -> Outcome | Retry:
         """Try a job once. Returns how it ended, or when to try it again."""
         name = job.request.host
-        if name in self._stopped:
+        if self._is_stopped(name):
             return self._stopped_outcome(job, tries - 1)
+        self._stopped.pop(name, None)
         request = job.request
         secret: SecretStr | None = None
         if request.key_from is not None:
@@ -291,6 +327,7 @@ class Fetcher:
                 return Outcome(job, Result.FAILED, detail, tries=tries)
             request = replace(request, secret_params={request.key_param: secret})
         called = self._host(name)
+        self._wait_own_gap(name)
         answer: Answer | None = None
         problem: str | None = None
         try:
@@ -300,6 +337,7 @@ class Fetcher:
                 except NoAnswerError as error:
                     problem = str(error)
                 fetched_at = self._clock.now()
+            self._asked_at[name] = fetched_at
         except HostStoppedError as error:
             self._stopped[name] = error.until
             return self._stopped_outcome(job, tries - 1)
@@ -312,7 +350,7 @@ class Fetcher:
             }
             if secret is not None and _repeats(secret, answer, headers):
                 # Nothing of such an answer is written down, so the key can't reach a file.
-                called.failed()
+                self._failed(called)
                 detail = f"{name}'s answer repeats the key, so nothing of it was kept"
                 return Outcome(job, Result.FAILED, detail, tries=tries)
         if answer is not None and answer.status in job.absent_statuses:
@@ -325,9 +363,7 @@ class Fetcher:
             problem = f"{name} answered {answer.status}" + (f" ({code})" if code else "")
         if answer is None or problem is not None:
             problem = problem or f"{name} gave no answer"
-            stopped_until = called.failed()
-            if stopped_until is not None:
-                self._stopped[name] = stopped_until
+            if self._failed(called):
                 return Outcome(job, Result.FAILED, problem, tries=tries, headers=headers)
             refused = answer is not None and answer.status in job.final_statuses
             retry_at = called.retry_at(tries, fetched_at) if job.retry and not refused else None
@@ -344,7 +380,7 @@ class Fetcher:
             headers=headers,
             fetched_at=fetched_at,
         )
-        reason = job.check(answer.content)
+        reason = _checked(job, answer.content)
         missing = sorted(job.needs_headers - set(headers))
         if reason is None and missing:
             reason = f"the response came without the {missing[0]} header"
@@ -356,6 +392,23 @@ class Fetcher:
         if isinstance(saved, Saved):
             return Outcome(job, Result.SAVED, companion=saved.companion, tries=tries, headers=headers)
         return Outcome(job, Result.UNCHANGED, companion=saved.same_as, tries=tries, headers=headers)
+
+    def _failed(self, called: Host) -> bool:
+        """Record a failed request, and return whether the host is to be left alone from now on."""
+        until = called.failed()
+        if until is not None:
+            self._stopped[called.name] = until
+        return until is not None
+
+    def _wait_own_gap(self, name: str) -> None:
+        """Wait out this program's own gap after its last request to a host, if it has one. The host's
+        lock isn't held meanwhile. The host's own gap is waited out after it, in the turn."""
+        last = self._asked_at.get(name)
+        if name not in self._gaps or last is None:
+            return
+        wait = self._chance.uniform(*self._gaps[name]) - max((self._clock.now() - last).total_seconds(), 0.0)
+        if wait > 0:
+            self._clock.sleep(wait)
 
     def _key(self, table: str) -> SecretStr | None:
         """The key in the ``table`` of settings/config.toml, or None if it isn't set."""

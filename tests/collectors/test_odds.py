@@ -1,8 +1,9 @@
 """The odds collector: which snapshots a day gets, what each call costs, and what a good answer is."""
 
 import json
+import shutil
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import pairwise
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.sources import odds, schedule
 from swish.collectors.sources.odds import Listed
 from swish.collectors.sources.schedule import Game
-from swish.common import Environment, Paths
+from swish.common import EASTERN, Environment, Paths
 from tests.collectors.helpers import (
     ODDS,
     at_once,
@@ -479,14 +480,87 @@ def test_credit_counts_are_read_from_a_responses_headers_and_remembered(home: Pa
 
     # Another program's answer, from a moment before, is heard of later. The newer count stays.
     before = {"x-requests-remaining": "20000", "x-requests-used": "0"}
-    assert odds.note_credits(paths, before, at - timedelta(seconds=2)) is not None
-    assert odds.read_credits(paths) == odds.Credits(remaining=19997, used=3, at=at)
+    newest = odds.Credits(remaining=19997, used=3, at=at)
+    assert odds.note_credits(paths, before, at - timedelta(seconds=2)) == newest
+    assert odds.read_credits(paths) == newest
 
     paths.odds_credits_file.write_text("not json")
     assert odds.read_credits(paths) is None
+
+
+def test_credits_can_be_recorded_before_the_folder_for_them_is_there(tmp_path: Path) -> None:
+    paths = scratch_paths(tmp_path / "new")
+    shutil.rmtree(paths.state)
+    headers = {"x-requests-remaining": "19997", "x-requests-used": "3"}
+    assert odds.note_credits(paths, headers, eastern(13, 9)) == odds.read_credits(paths) is not None
 
 
 def test_programs_that_record_credits_at_once_keep_the_newest_count(home: Path) -> None:
     at_once(note_many_credits, home, 3)
     found = odds.read_credits(repo_paths(home))
     assert found is not None and (found.used, found.remaining) == (59, 19_941)
+
+
+# What the books say of a day's games while it goes on.
+
+
+def save_lines(paths: Paths, at: datetime, starts: dict[Game, datetime]) -> None:
+    """Save a game-line response of Friday that lists these games, each with its start."""
+    template = json.loads(saved("odds_api/odds_20261117"))[2]
+    events = [
+        {
+            **template,
+            "id": odds_event_id(game.game_id),
+            "commence_time": f"{start.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}",
+            "home_team": f"The {game.home_name}",
+            "away_team": f"The {game.away_name}",
+        }
+        for game, start in starts.items()
+    ]
+    pull = Pull(source="odds_api", endpoint="odds", season="2026-27", game_date=FRIDAY, slot_at=at)
+    Archive(paths).save(pull, Reply(json.dumps(events).encode(), "json", fetched_at=at))
+
+
+def starts_of(paths: Paths, games: list[Game]) -> dict[str, datetime]:
+    return {key: each.starts_at for key, each in odds.listings(paths, "2026-27", FRIDAY, games).items()}
+
+
+def test_the_newest_response_that_lists_a_game_says_when_it_starts(home: Path) -> None:
+    paths, (first, second) = repo_paths(home), fridays_games()
+    save_lines(paths, eastern(13, 10), {first: START, second: START})
+    assert starts_of(paths, [first, second]) == {first.game_id: START, second.game_id: START}
+
+    # At a quarter to six the books move one game by an hour, and the other one is not in the answer.
+    later = START + timedelta(hours=1)
+    save_lines(paths, eastern(13, 17, 45), {first: later})
+    assert starts_of(paths, [first, second]) == {first.game_id: later, second.game_id: START}
+    # They can move it back.
+    save_lines(paths, eastern(13, 18), {first: START})
+    assert starts_of(paths, [first]) == {first.game_id: START}
+
+
+def test_a_start_set_in_the_last_five_minutes_changes_nothing(home: Path) -> None:
+    paths, (first, second) = repo_paths(home), fridays_games()
+    minute = timedelta(minutes=1)
+    save_lines(paths, START - 6 * minute, {first: START})
+    # By now the books are setting the minute the game really starts.
+    for before in (5, 4, 1):
+        save_lines(paths, START - before * minute, {first: START + minute * (4 - before)})
+    assert starts_of(paths, [first]) == {first.game_id: START}
+
+    # A game that is first listed within those minutes keeps the start it was first listed with.
+    save_lines(paths, START - 3 * minute, {second: START})
+    save_lines(paths, START - 2 * minute, {second: START + minute})
+    assert starts_of(paths, [second]) == {second.game_id: START}
+
+
+def test_a_snapshot_taken_while_the_clocks_change_is_planned_for_the_hours_that_pass() -> None:
+    # Clocks go back on 1 November 2026, a Sunday: 9 AM is an hour later than the day before in UTC.
+    [game] = [replace(fridays_games()[0], tip_at=eastern(1, 15, 30), day=date(2026, 11, 1))]
+    books = odds.catalog(SEEDS)
+    pulls = odds.planned(game.day, [game], ODDS, books, "2026-27", {})
+    slots = sorted(pull.slot_at for pull in pulls if pull.slot_at is not None)
+    first = time.fromisoformat(ODDS.grid_from)
+    assert slots[0] == eastern(1, first.hour, first.minute) and slots[0].utcoffset() == timedelta(0)
+    assert f"{slots[0].astimezone(EASTERN):%H:%M %z}" == f"{first:%H:%M} -0500"
+    assert eastern(1, 15, 15) in slots and slots[-1] == eastern(1, 15, 30)

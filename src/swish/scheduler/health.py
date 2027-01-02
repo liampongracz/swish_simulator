@@ -46,7 +46,7 @@ import duckdb
 
 from swish.collectors import audit, credits, gaps, planner, plans
 from swish.collectors import watch as game_watch
-from swish.collectors.sources import games, odds, schedule
+from swish.collectors.sources import games, nba, odds, schedule
 from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files, write_whole
 from swish.db import LONG_WAIT_SECONDS, read_snapshot, transaction, visit, visit_log
 from swish.features import read_registry, refit_day
@@ -104,9 +104,31 @@ def _asked_again(
     return found if len(found) <= rules.recheck_at_most else []
 
 
+# On a game day every injury report has come: all 57 of each day from 1 to 31 December 2026. The host gives
+# the same answer, 403, for a report it doesn't have and to a computer it turns away. So when more than this
+# share of a game day's reports weren't there, the second is the likelier reason.
+_REPORTS_NOT_THERE = 0.1
+
+
+def _reports_not_there(paths: Paths, day: date, by_status: Counter[str]) -> str | None:
+    """What to say when the NBA's host said it has none, or few, of a game day's injury reports."""
+    planned, absent = by_status.total(), by_status[planner.Status.UNAVAILABLE.value]
+    is_game_day = any(
+        game.day == day and not game.postponed for each in schedule.load_all(paths) for game in each.games
+    )
+    if not is_game_day or absent <= planned * _REPORTS_NOT_THERE:
+        return None
+    return (
+        f"The NBA's host said it doesn't have {absent:,} of yesterday's {_many(planned, 'injury report')}, "
+        "which is also how it turns a computer away. Once it answers again, `uv run swish live collect "
+        f"backfill injuries --from {day} --to {day}` fetches them."
+    )
+
+
 def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
     """Yesterday's pulls: done, missed or failed, by source. The failed ones that are asked for again
-    without anybody's help are counted and not warned of."""
+    without anybody's help are counted and not warned of. Injury reports the host said it doesn't have
+    are warned of when they are many."""
     yesterday = day - timedelta(days=1)
     plan = plans.read_plan(runtime.paths, yesterday)
     if plan is None:
@@ -129,16 +151,17 @@ def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
     wrong = {
         source: counts["missed"] + counts["failed"] - again[source] for source, counts in by_source.items()
     }
-    if not any(wrong.values()):
-        return Item("pulls", "ok", value)
-    worst = ", ".join(f"{source} {count}" for source, count in sorted(wrong.items()) if count)
-    return Item(
-        "pulls",
-        "warn",
-        value,
-        f"Of yesterday's {_many(len(plan.pulls), 'pull')}, {total['missed']:,} were missed and "
-        f"{total['failed'] - again.total():,} failed ({worst}).",
-    )
+    said = []
+    if any(wrong.values()):
+        worst = ", ".join(f"{source} {count}" for source, count in sorted(wrong.items()) if count)
+        said.append(
+            f"Of yesterday's {_many(len(plan.pulls), 'pull')}, {total['missed']:,} were missed and "
+            f"{total['failed'] - again.total():,} failed ({worst})."
+        )
+    reports = by_source.get(nba.INJURY_SOURCE, Counter())
+    if (not_there := _reports_not_there(runtime.paths, yesterday, reports)) is not None:
+        said.append(not_there)
+    return Item("pulls", "warn" if said else "ok", value, " ".join(said) or None)
 
 
 # How many games or files a message names before it only counts them.
@@ -558,9 +581,9 @@ def game_files(runtime: Runtime, day: date, now: datetime) -> Item:
     in_report = {each.gap.file for each in report.stale}
     stale = [_gap(each.gap) | {"why": each.why} for each in report.stale]
     stale += [
-        _gap(gap) | {"why": "it is listed as unavailable, and the archive now holds a good copy"}
-        for gap in game_watch.repaired(paths, schedules)
-        if gap.file not in in_report
+        _gap(each.gap) | {"why": each.why}
+        for each in game_watch.repaired(paths, schedules)
+        if each.gap.file not in in_report
     ]
     value = {
         "from": str(first),
@@ -608,7 +631,8 @@ def game_files(runtime: Runtime, day: date, now: datetime) -> Item:
         holds = "holds" if len(by_hand) == 1 else "hold"
         said.append(
             f"{_many(len(by_hand), 'row')} of the list of known gaps no longer {holds} "
-            f"({_such_as(by_hand, 'why')}). Take each out of database/seeds/ops.source_gaps.csv."
+            f"({_such_as(by_hand, 'why')}). Take each out of database/seeds/ops.source_gaps.csv, or "
+            "change its kind if the copy still has something wrong."
         )
     if never:
         have = "has" if len(never) == 1 else "have"

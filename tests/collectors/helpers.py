@@ -1,10 +1,12 @@
 """What the collector tests share: the saved responses, and a transport that answers with them."""
 
+import fcntl
 import gzip
 import hashlib
 import json
 import multiprocessing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -28,6 +30,7 @@ from swish.common import (
     OddsApiSettings,
     OddsBackfillSettings,
     OddsSettings,
+    Paths,
     PropsSettings,
     ReferenceSettings,
     Settings,
@@ -211,9 +214,16 @@ def transaction_log(rows: int = 5200, newest: str = "2026-11-12") -> bytes:
     return json.dumps({"NBA_Player_Movement": {"rows": listed, "columns": columns}}).encode()
 
 
-def referee_page(day: str = "November 13, 2026") -> bytes:
-    """A stand-in for the referee assignments page. Nobody has saved a real one yet."""
-    return f"<html><body><h1>Referee Assignments</h1><p>{day}</p><table></table></body></html>".encode()
+def referee_page(day: str = "November 13, 2026", official: str = "Scott Foster (#48)") -> bytes:
+    """A small stand-in for the referee assignments page, laid out as the real one is: the NBA's section
+    and then the G League's. With no ``official`` its table is empty, as it is early in the morning."""
+    row = f"<tr><td>Memphis @ Detroit</td><td>{official}</td></tr>" if official else ""
+    other = "<tr><td>Maine @ Windy City</td><td>Jane Doe (#9)</td></tr>"
+    return "".join(
+        f'<h1 class="entry-title">{league} Referee Assignments</h1><div class="entry-meta">{day}</div>'
+        f"<table><thead><tr><th>Game</th><th>Crew Chief</th></tr></thead><tbody>{rows}</tbody></table>"
+        for league, rows in (("NBA", row), ("G League", other))
+    ).encode()
 
 
 def live_box_score(game_id: str) -> bytes:
@@ -732,3 +742,13 @@ def note_many_credits(home: Path, number: int, programs: int) -> None:
         used = number + programs * turn
         counts = {odds.REMAINING: str(20_000 - used), odds.USED: str(used)}
         odds.note_credits(paths, counts, eastern(13, 9) + timedelta(seconds=used))
+
+
+@contextmanager
+def another_backfill(paths: Paths, name: str) -> Iterator[None]:
+    """Have another program run a backfill meanwhile."""
+    file = paths.backfill_lock_file(name)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield

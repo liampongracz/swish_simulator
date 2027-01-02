@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 
 from swish.collectors import plans
-from swish.collectors.hosts import HostState
+from swish.collectors.hosts import Host, HostState
 from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import odds
-from swish.common import LANES, AlertSettings, Runtime, files, report_run
+from swish.common import LANES, AlertSettings, HostSettings, Runtime, files, report_run
 from swish.db import run_queue, visit
 from swish.parsers import standing
 from swish.parsers.standing import FailedFiles
@@ -461,6 +461,32 @@ def test_a_host_stopped_for_three_hours_is_found_and_the_time_without_a_network_
     assert watched(runtime, book, eastern(15, 1)) == [("host_stopped/stats.nba.com", "log")]
     assert watched(runtime, book, eastern(18, 0)) == [("host_stopped/stats.nba.com", "log")]
     assert watched(runtime, book, eastern(18, 1)) == [("host_stopped/stats.nba.com", "now")]
+
+
+def test_a_host_that_stopped_and_works_again_is_no_problem_when_one_request_fails_weeks_later(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch, last_tip=None)
+    time = FakeClock(eastern(9, 0))
+    rule = HostSettings(
+        min_gap_seconds=1, max_gap_seconds=1, timeout_seconds=20, retry_after_seconds=[],
+        stop_after_failures=3, stop_for_seconds=3600,
+    )  # fmt: skip
+    stats = Host(runtime.paths, STATS, rule, time)
+    for _ in range(3):
+        stats.failed()
+    book = Book()
+    assert watched(runtime, book, eastern(9, 1)) == [("host_stopped/stats.nba.com", "log")]
+    stats.succeeded()
+    assert watched(runtime, book, eastern(9, 2)) == []
+
+    later = timedelta(days=20)
+    time.advance(later.total_seconds())
+    with stats.turn():
+        pass
+    stats.failed()
+    assert watched(runtime, book, eastern(9, 3) + later) == []
+    assert watched(runtime, book, eastern(12, 30) + later) == []
 
 
 def test_a_short_time_without_a_network_does_not_start_a_hosts_three_hours_again(

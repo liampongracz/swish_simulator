@@ -1,16 +1,28 @@
 """The three sources asked at a set minute: when each is asked, for what, and what a good answer is."""
 
+import gzip
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from swish.collectors import planner
 from swish.collectors.plans import PlannedPull
-from swish.collectors.sources import injuries, lineups, referees, schedule
+from swish.collectors.sources import (
+    games,
+    injuries,
+    lineups,
+    odds,
+    referees,
+    reference,
+    schedule,
+    transactions,
+)
 from tests.collectors.helpers import (
     DAILY,
+    RAW,
     TIMED,
     eastern,
     injury_report,
@@ -19,6 +31,7 @@ from tests.collectors.helpers import (
     schedule_file,
     two_games_a_day,
 )
+from tests.helpers import repo_paths
 
 FRIDAY, MONDAY = date(2026, 11, 13), date(2026, 11, 16)
 START, END = eastern(13, 6), eastern(14, 6)
@@ -212,3 +225,62 @@ def test_a_date_belongs_to_the_season_whose_schedule_covers_it_or_else_to_the_ca
     assert schedule.season_of(date(2027, 7, 1), []) == "2027-28"
     assert schedule.season_of(date(1999, 12, 31), [the_schedule()]) == "1999-00"
     assert datetime(2026, 11, 13, 11, tzinfo=UTC) == START
+
+
+# What no check may trip over.
+
+
+@pytest.mark.parametrize("content", [b"\x1f\x8b\x08\x00\x00", b'{"games": "\xff\xfe"}', b"", b"null", b"[1]"])
+def test_an_answer_that_is_no_text_is_turned_down_by_every_check(content: bytes, home: Path) -> None:
+    game = "0022600140"
+    checks = [
+        lineups.check,
+        transactions.check,
+        referees.check(FRIDAY),
+        *(reference.check(endpoint, "2026-27", "1") for endpoint in reference.NAMES),
+        *(file.check(game) for file in (*games.FILES, games.LIVE_BOX_SCORE)),
+        schedule.job(repo_paths(home)).check,
+        odds.check_lines,
+        odds.check_props("0" * 32),
+        injuries.check,
+    ]
+    for check in checks:
+        reason = check(content)
+        assert reason, check
+        assert content not in (b"\x1f\x8b\x08\x00\x00", b"") or "codec" not in reason
+
+
+def test_a_transaction_log_with_nothing_in_it_is_turned_down() -> None:
+    assert transactions.check(b'{"NBA_Player_Movement": null}') == "it has no list of transactions"
+
+
+def real_page(name: str) -> bytes:
+    return gzip.decompress((RAW / "nba_officials" / f"referee_assignments_{name}.html.gz").read_bytes())
+
+
+def test_the_page_of_before_nine_is_turned_down_though_it_has_the_days_date() -> None:
+    day = date(2026, 12, 2)
+    assert referees.check(day)(real_page("20261202")) is None
+    reason = "it lists no officials for December 2, 2026 yet"
+    assert referees.check(day)(real_page("20261202_before_posting")) == reason
+    # The G League's crews are not the NBA's.
+    assert referees.check(FRIDAY)(referee_page(official="")) == (
+        "it lists no officials for November 13, 2026 yet"
+    )
+
+
+def test_a_page_that_is_something_else_is_turned_down_though_it_has_the_days_date() -> None:
+    shell = b"<html><title>Just a moment</title><p>2026-11-13 14:02 Ray ID (#48)</p></html>"
+    assert referees.check(FRIDAY)(shell) == "it has no section of NBA referee assignments"
+    # A link in a menu isn't the section either.
+    menu = b"<ul><li>NBA Referee Assignments</li><li>G League Referee Assignments</li></ul>"
+    assert referees.check(FRIDAY)(menu + shell) is not None
+    assert referees.check(FRIDAY)(menu + referee_page()) is None
+
+
+def test_a_date_is_not_found_inside_another_one() -> None:
+    second = date(2026, 1, 2)
+    for words in ("11/2/2026", "January 12, 2026", "1/2/20261", "21/2/2026"):
+        assert referees.check(second)(referee_page(words)) is not None, words
+    for words in ("1/2/2026", "(01/02/2026)", "Friday, January 2, 2026"):
+        assert referees.check(second)(referee_page(words)) is None, words

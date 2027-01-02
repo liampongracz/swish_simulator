@@ -166,8 +166,9 @@ def buy_backs(paths: Paths, plan: DayPlan, rules: DailySettings, now: datetime) 
     """A pull for each labeled game-line snapshot of a day that was missed, to buy it back the next
     morning.
 
-    Prop snapshots are not bought back. Nor is a snapshot The Odds API answered with something that
-    failed its check: that answer is kept under _rejected, and a second one would be charged again.
+    Prop snapshots are not bought back. Nor is a snapshot The Odds API answered, and charged for, with
+    something that failed its check: that answer is kept under _rejected, and a second one would be
+    charged again.
     """
     due_at = day_start(plan.day + timedelta(days=1), rules)
     where = standings(paths, plan, rules, now)
@@ -219,7 +220,9 @@ def plan_day(
         if not over:
             season = schedule.season_of(day, schedules)
             # The afternoon pull is made at a set minute, so it is planned only with the timed rules.
-            game_day = any(game.day == day for each in schedules for game in each.games)
+            game_day = any(
+                game.day == day and not game.postponed for each in schedules for game in each.games
+            )
             again = game_day and timed is not None
             pulls.extend(transactions.planned(day, start, end, reference_rules, season, again))
     if gap_rules is not None and not over:
@@ -260,6 +263,19 @@ def judge(
     return replace(standing, credits=sum(charges)) if charges else standing
 
 
+def _counts_as_turned_down(pull: PlannedPull, attempt: Attempt) -> bool:
+    """Whether a try got an answer that failed its check and counts as the source's own.
+
+    The Odds API charges for an answer, whatever it is worth, and asking again would be charged again. An
+    answer it charged nothing for, such as an error page from a machine in front of it, says nothing about
+    the snapshot. Such a try is a failure like any other: it is made again while there is time, and a
+    snapshot that got nothing else was missed and is bought back.
+    """
+    if attempt.result != Result.REJECTED:
+        return False
+    return pull.source != odds.SOURCE or bool(attempt.credits)
+
+
 def _judge(
     paths: Paths, pull: PlannedPull, attempts: Sequence[Attempt], rules: DailySettings, now: datetime
 ) -> Standing:
@@ -285,7 +301,7 @@ def _judge(
         return Standing(Status.UNCHANGED, tried, finished_at=same[-1].at)
 
     last_error = next((attempt.detail for attempt in reversed(attempts) if attempt.detail), None)
-    turned_down = [attempt for attempt in attempts if attempt.result == Result.REJECTED]
+    turned_down = [attempt for attempt in attempts if _counts_as_turned_down(pull, attempt)]
     absent = [attempt for attempt in attempts if attempt.absent]
     if pull.expires_at is not None and now >= pull.expires_at:
         # The source was reached and never had it, or was never reached in time.
@@ -315,7 +331,7 @@ def _judge(
             Status.FAILED, tried, last_error, next_try_at=max(again, pull.due_at), turned_down=True
         )
     # A pull whose saved file has since been deleted has tries and no failure. It is simply due again.
-    failed = any(attempt.result == Result.FAILED for attempt in attempts)
+    failed = any(attempt.result in (Result.FAILED, Result.REJECTED) for attempt in attempts)
     return Standing(Status.FAILED if failed else Status.PENDING, tried, last_error, next_try_at=pull.due_at)
 
 
