@@ -176,6 +176,55 @@ def test_a_team_that_plays_while_the_other_has_the_ball_breaks_the_alternation()
     assert chances(built)[1] == [("defensive_rebound", "unlogged")]
 
 
+def put_in_the_penalty(play: Play, team: int, last_at: float = 710) -> None:
+    """Three fouls of a team, one short of the penalty: its next one is the fourth."""
+    for count in range(3):
+        play.foul(team, at=last_at + 2 - count)
+
+
+@pytest.mark.parametrize("how", ["no rebound", "unlogged"])
+def test_a_possession_nothing_says_the_start_of_starts_from_the_game_before_its_first_action(
+    how: str,
+) -> None:
+    play = opening()
+    put_in_the_penalty(play, AWAY)
+    if how == "no rebound":
+        play.miss(AWAY, at=700)
+    play.make(HOME, 3, at=690)
+    play.miss(AWAY, at=680)
+    play.end()
+
+    home, away = play.built().possessions[1:3]
+
+    # The three points the home team scored on it aren't in its own margin, and are in the next one's.
+    assert (home.start_margin, home.points, home.is_defense_in_bonus) == (0, 3, False)
+    assert away.start_margin == -3
+
+
+@pytest.mark.parametrize("miss", [True, False])
+def test_a_foul_on_a_possession_nothing_says_the_start_of_is_not_in_the_game_it_starts_from(
+    miss: bool,
+) -> None:
+    play = opening()
+    put_in_the_penalty(play, AWAY)
+    if miss:
+        play.miss(AWAY, at=700)
+    play.foul(AWAY, at=695)
+    play.foul(AWAY, "shooting", at=690, tags=("inpenalty", "2freethrow"))
+    play.free_throw(HOME, "1 of 2")
+    play.free_throw(HOME, "2 of 2")
+    play.miss(AWAY, at=680)
+    play.rebound(HOME, "defensive", at=679)
+    play.end()
+
+    possessions_ = play.built().possessions
+
+    # The away team made both fouls as the defense. So the home team had the ball before the first of
+    # them, with the away team a foul short of the penalty.
+    assert [one.is_defense_in_bonus for one in possessions_] == [False, False, False, True]
+    assert [one.start_margin for one in possessions_] == [0, 0, -2, 2]
+
+
 def test_a_rebound_that_follows_no_miss_and_one_of_the_wrong_kind_are_counted() -> None:
     play = opening()
     play.rebound(AWAY, "offensive", at=710)
@@ -280,6 +329,24 @@ def test_a_jump_ball_the_defense_wins_ends_the_possession_with_no_turnover() -> 
     ]
     assert (chance(built).end_place, chance(built).end_seconds) == (held - 1, 20.0)
     assert built.possessions[0].tov == 0 and built.breaks == []
+
+
+def test_a_possession_won_at_a_jump_ball_starts_from_the_game_at_the_jump() -> None:
+    play = opening()
+    put_in_the_penalty(play, AWAY)
+    play.jump(HOME, at=700)
+    play.foul(AWAY, at=695)
+    play.make(HOME, 3, at=690)
+    play.miss(AWAY, at=680)
+    play.rebound(HOME, "defensive", at=679)
+    play.end()
+
+    built = play.built()
+
+    # The foul and the basket came after the jump, which the builder first hears of at the basket.
+    assert [one.start_margin for one in built.possessions] == [0, 0, -3, 3]
+    assert [one.is_defense_in_bonus for one in built.possessions] == [False, False, False, True]
+    assert built.possessions[1].start_seconds == 20.0
 
 
 @pytest.mark.parametrize("winner", [AWAY, HOME])
@@ -401,6 +468,43 @@ def test_a_missed_free_throw_after_a_made_shot_is_rebounded_like_any_other() -> 
     assert chances(built)[0] == [("period_start", "made_fg"), ("offensive_rebound", "missed_fg")]
     assert ends(built)[0] == ("away", "period_start", "missed_fg", 2)
     assert (chance(built).fta, chance(built).ftm, chance(built).rebound_type) == (1, 0, "offensive")
+
+
+def test_a_free_throw_the_feed_puts_a_moment_after_the_basket_still_belongs_to_it() -> None:
+    play = opening()
+    play.make(AWAY, at=700)
+    play.foul(HOME, "shooting", at=695, tags=("1freethrow",))
+    play.free_throw(AWAY, "1 of 1")
+    play.make(HOME, at=680)
+    # Any foul on the shot or right after it, which gives one free throw in the penalty.
+    play.foul(AWAY, at=679, tags=("1freethrow",))
+    play.free_throw(HOME, "1 of 1")
+    play.end()
+
+    built = play.built()
+
+    # A shooting foul that gives one free throw is always for a shot that went in, whatever the clock.
+    assert ends(built)[:2] == [("away", "period_start", "made_fg", 3), ("home", "made_shot", "made_fg", 3)]
+    assert built.breaks == []
+
+
+def test_a_shooting_foul_of_more_than_one_free_throw_is_never_for_a_shot_that_went_in() -> None:
+    play = opening()
+    play.foul(HOME, "shooting", at=700, tags=("2freethrow",))
+    play.free_throw(AWAY, "1 of 2")
+    play.free_throw(AWAY, "2 of 2")
+    foul = play.foul(HOME, "shooting", tags=("2freethrow",), personId=105)
+    first = play.free_throw(AWAY, "1 of 2")
+    play.free_throw(AWAY, "2 of 2")
+    play.end()
+
+    built = play.built()
+
+    # The feed has nothing of the home team between the two trips, which is a break in the play and
+    # not one chance of four points.
+    assert [one.points for one in built.possessions[:1]] == [2]
+    assert built.breaks != [] and built.possession_of[first - 1] != 0
+    assert foul not in chance(built).other_foul_actions
 
 
 def test_a_technical_fouls_free_throw_is_in_no_possession() -> None:
@@ -592,7 +696,7 @@ def test_a_trip_the_feed_never_finishes_leaves_the_ball_to_the_team_that_plays_n
 
 def test_a_trip_the_feed_numbers_two_ways_is_one_chance() -> None:
     play = opening()
-    play.foul(HOME, "shooting", at=700, tags=("3freethrow",))
+    play.foul(HOME, "shooting", at=700, tags=("2freethrow",))
     play.free_throw(AWAY, "1 of 3")
     play.free_throw(AWAY, "2 of 2")
     play.make(HOME, at=690)
@@ -604,7 +708,9 @@ def test_a_trip_the_feed_numbers_two_ways_is_one_chance() -> None:
         ("away", "period_start", "free_throws", 2),
         ("home", "made_shot", "made_fg", 2),
     ]
-    assert (chance(built).fta, chance(built).shot_value, built.trips_without_foul) == (2, 3, 0)
+    assert (chance(built).fta, chance(built).shot_value, built.trips_without_foul) == (2, 2, 0)
+    assert [(trip.number, trip.is_complete, len(trip.shots)) for trip in built.trips] == [(2, True, 2)]
+    assert box_test.chance_coverage(play.log(), built).ok
 
 
 def test_a_substitution_between_the_free_throws_is_marked_on_the_chance() -> None:
@@ -673,6 +779,45 @@ def test_a_flagrant_foul_by_the_team_with_the_ball_gives_the_other_team_free_thr
     ]
     assert chances(built)[1] == [("dead_ball", "free_throws"), ("dead_ball", "made_fg")]
     assert chance(built).end_place == foul - 1 and built.breaks == []
+    assert built.possessions[1].start_margin == 0
+
+
+def test_a_possession_gained_by_the_other_teams_own_foul_starts_from_the_game_after_the_foul() -> None:
+    play = opening()
+    put_in_the_penalty(play, AWAY)
+    play.foul(AWAY, "flagrant-type-1", at=700, tags=("2freethrow",))
+    play.free_throw(HOME, "1 of 2", descriptor="flagrant")
+    play.free_throw(HOME, "2 of 2", descriptor="flagrant")
+    play.make(HOME, at=690)
+    play.end()
+
+    built = play.built()
+
+    # That foul is the away team's fourth, and was made before the home team had the ball.
+    assert ends(built)[:2] == [("away", "period_start", "foul", 0), ("home", "dead_ball", "made_fg", 4)]
+    assert [one.is_defense_in_bonus for one in built.possessions] == [False, True, False]
+    assert [one.start_margin for one in built.possessions] == [0, 0, -4]
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "number"), [("flagrant-type-1", 2), ("loose ball", 2), ("away-from-play", 1)]
+)
+def test_free_throws_by_a_foul_of_the_team_that_gets_the_ball_after_a_basket_are_not_part_of_the_basket(
+    descriptor: str, number: int
+) -> None:
+    play = opening()
+    play.make(AWAY, at=700)
+    play.foul(HOME, descriptor, at=690, tags=(f"{number}freethrow",))
+    for which in range(1, number + 1):
+        play.free_throw(AWAY, f"{which} of {number}")
+    play.end()
+
+    built = play.built()
+
+    # Ten seconds after the basket the home team has had the ball, and fouled with it.
+    assert ends(built)[:2] == [("away", "period_start", "made_fg", 2), ("home", "made_shot", "foul", 0)]
+    assert (built.possessions[2].offense_team_id, built.possessions[2].points) == (AWAY, number)
+    assert built.breaks == []
 
 
 def test_a_loose_ball_foul_by_the_team_with_the_ball_sends_the_other_team_to_the_line() -> None:

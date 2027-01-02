@@ -29,7 +29,7 @@ Nothing here opens a file or the database, and nothing reads a clock.
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -265,6 +265,9 @@ def assemble(
     file.
     """
     box = files.box.value
+    if files.events is not None and files.stats_events is not None:
+        stats = event_fixes.renumbered(files.stats_events.value, files.events.value)
+        files = replace(files, stats_events=replace(files.stats_events, value=stats))
     load = GameLoad(
         game_id=game.game_id,
         status=BOX_ONLY,

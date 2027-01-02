@@ -118,7 +118,8 @@ The schedule and the players are loaded file by file. A game is loaded whole:
   from the play-by-play's substitutions, where those add up to the box score's minutes.
 - The checks that hold nothing are written in `ops.game_loads.checks` with the rest.
 - The live play-by-play is never changed after a game, and the box score is. `event_fixes.py` takes
-  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. A steal or block
+  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. An action that file
+  has under another number is found by its kind, team, player and time. A steal or block
   given to somebody who isn't in the box score, as once to a referee, is left out. They are written in
   `ops.game_loads.corrections`.
 - Step 4 is the corrections kept by hand. `corrections.py` puts the game's lines of

@@ -87,6 +87,18 @@ The rules behind them:
   turnover and on the shot. The second row follows: it gets the new player when a steal moves, and goes
   when the steal does.
 
+**Changed 2027-01-02**, after a review:
+
+- **An action put in keeps its place in 2026-27 too.** The feed used to leave room between two order
+  numbers. Many are now one apart, and an action put in got the number of the action after it. The
+  actions after it are now moved up as far as they have to be.
+- **An action the second file has under another number** is the same action. In some 20 games the NBA wrote
+  a few of them again, most of them a foul with its free throws, and they were taken out and put in
+  before their foul. They are now paired by kind, team, player and time.
+- **The kind of a rebound that moves to the other team** comes from the second file when the live feed
+  doesn't name the miss, or the miss was taken out.
+- **A shot ruled a miss has no assist**, and a heave that becomes a player's shot has his words.
+
 **The second file is used only when it is whole.** It must have the periods the box score has and end
 on the box score's final score for both teams. One file in the archive doesn't, for game 0022600265 of
 2026-27, and that game's live feed equals the box score without it.
@@ -160,7 +172,9 @@ Every one of the 6,914 live files reads, and none has an action type the parser 
 A heave the feed credits to the team is in no player's line and in no team's. Two things were found:
 
 - **A blocked heave is still a block.** The blocker gets it in the box score, in 30 games of 2025-26
-  and 3 of 2026-27. The counts take a block from a heave as from any shot.
+  and 3 of 2026-27. The counts take a block from a heave as from any shot. Since 2027-01-02 the `block`
+  fix covers heaves. The second file has only the blocker's name there, with no ID and no team, so he is
+  the one player of the game with that name. Where it has no block, the live feed's is kept.
 - **Six heaves of 2025-26 were given to their shooters afterward.** The second file has them as
   ordinary missed threes and the box score counts them. The `heave` fix turns each into the player's
   shot.

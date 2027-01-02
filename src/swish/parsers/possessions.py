@@ -16,8 +16,8 @@ Free throws are tied to their foul first, because what a trip to the line means 
 
 - a technical foul's free throw is in no possession, and play goes on as it was, whether the feed
   marks it as one or only its foul says so;
-- free throws that follow the team's own made shot or made last free throw, with the ball not in play
-  in between, belong to the chance that scored;
+- free throws that follow the team's own made shot or made last free throw in the same play, with the
+  other team never on the ball in between, belong to the chance that scored;
 - the free throws of a flagrant, clear-path or transition take foul, and the one free throw of a foul
   away from the play, end the chance, and the offense then starts a new one from a dead ball;
 - any other trip ends the chance, and its last free throw ends the possession if it goes in or the
@@ -275,6 +275,11 @@ def find_trips(actions: tuple[Event, ...]) -> list[Trip]:
             ),
             None,
         )
+        if trip is None and which > 1:
+            trip = next((one for one in waiting if _goes_on(actions, one, event, which)), None)
+            if trip is not None:
+                # The feed numbers the rest of a trip another way: 1 of 3, then 2 of 2.
+                trip.number = number
         if trip is None:
             trip = Trip(event.team_id, event.period, number, [])
             trips.append(trip)
@@ -293,6 +298,31 @@ def find_trips(actions: tuple[Event, ...]) -> list[Trip]:
         if trip.is_technical:
             technical.update(trip.shots)
     return trips
+
+
+def _goes_on(actions: tuple[Event, ...], trip: Trip, event: Event, which: int) -> bool:
+    """Whether a free throw is the next one of an unfinished trip, by its number and its moment."""
+    last = actions[trip.shots[-1]]
+    return len(trip.shots) == which - 1 and (last.period, last.clock_seconds) == (
+        event.period,
+        event.clock_seconds,
+    )
+
+
+def _one_play(score: Event, first: Event, number: int, foul_type: str | None) -> bool:
+    """Whether the free throws that start with ``first`` came on a score of the same team, with no shot,
+    turnover or rebound in between, so that the other team never had the ball.
+
+    A shooting foul says so itself: it gives one free throw on a made shot and more on a miss. For any
+    other foul the clock says it. It stands still from a made free throw until the other team has the
+    ball, and runs on after a made shot, so the feed can put the foul on one a moment later.
+    """
+    apart = score.clock_seconds - first.clock_seconds
+    if foul_type == SHOOTING and number > 1:
+        return False
+    if score.action_type == events.FREE_THROW:
+        return apart == 0
+    return foul_type == SHOOTING or apart <= SAME_PLAY_SECONDS
 
 
 def _link(
@@ -352,7 +382,8 @@ def _link(
 
     # Free throws that follow the team's own made shot, or its own made last free throw, with the ball
     # not in play in between: the foul came on the score or right after it, and the free throws belong
-    # to the chance that scored.
+    # to the chance that scored. Free throws that come later are another play: the other team had the
+    # ball and lost it, or gave them by its own foul.
     for place in range(trip.shots[0] - 1, -1, -1):
         event = actions[place]
         kind = event.action_type
@@ -379,7 +410,12 @@ def _link(
         if kind == events.FREE_THROW:
             which, number = _of(event.sub_type)
             scored = scored and which == number
-        if scored and kind in (events.SHOT, events.FREE_THROW) and place not in claimed:
+        if (
+            scored
+            and kind in (events.SHOT, events.FREE_THROW)
+            and place not in claimed
+            and _one_play(event, first, trip.number, foul_type)
+        ):
             claimed.add(place)
             trip.shot = place
             if away and kind == events.SHOT and event.clock_seconds == first.clock_seconds:
@@ -434,11 +470,13 @@ class _Walk:
         self.open: _Open | None = None
         self.owner: list[_Open | None] = [None] * len(self.actions)
         self.finished: list[tuple[_Open, Possession]] = []
+        # The game just before each action walked so far, by place.
+        self.before: list[State] = []
 
     # --- opening and closing
 
-    def _start(self, period: int, seconds: float, clock: float, start_type: str, offense: int | None) -> None:
-        self.open = _Open(period, seconds, start_type, offense, self.running.state(clock))
+    def _start(self, period: int, seconds: float, state: State, start_type: str, offense: int | None) -> None:
+        self.open = _Open(period, seconds, start_type, offense, state)
         self.open.chance = Chance(seconds, start_type)
 
     def _close_chance(self, chance: Chance, place: int | None, seconds: float, end_type: str) -> None:
@@ -486,13 +524,44 @@ class _Walk:
         )
         self.finished.append((open_, possession))
 
-    def _pass_ball(self, event: Event, start_type: str) -> None:
-        """End the open possession at an action and give the ball to the other team."""
+    def _pass_ball(self, event: Event, start_type: str, state: State | None = None) -> None:
+        """End the open possession at an action and give the ball to the other team.
+
+        ``state`` is the game as that team gained it, where that was before the action being walked: an
+        action of its own shows that it has the ball, and the points and fouls since aren't in the game
+        its possession started from. Without it, it is the game after the action.
+        """
         open_ = self.open
         assert open_ is not None and open_.offense is not None
         offense = self.other[open_.offense]
         self._finish(event.elapsed_seconds)
-        self._start(event.period, event.elapsed_seconds, event.clock_seconds, start_type, offense)
+        state = state or self.running.state(event.clock_seconds)
+        self._start(event.period, event.elapsed_seconds, state, start_type, offense)
+
+    def _as_gained(self, place: int, loser: int) -> State:
+        """The game as a team gained the ball it acts with at ``place``, where nothing in the feed says
+        when it did: just before the action, or before the first foul ``loser``, the team that had the ball,
+        made on it as the defense. A foul in a fight for a loose ball isn't one of those."""
+        state = self.before[place]
+        for at in range(place - 1, -1, -1):
+            event = self.actions[at]
+            if event.period != state.period or (
+                event.action_type in _BALL_ACTIONS and not self._is_technical(at)
+            ):
+                break
+            if (
+                event.action_type == events.FOUL
+                and event.team_id == loser
+                and event.sub_type in TEAM_FOULS
+                and event.sub_type != LOOSE_BALL
+            ):
+                state = self.before[at]
+        return state
+
+    def _is_technical(self, place: int) -> bool:
+        """Whether an action is the free throw of a technical foul, which is no part of the play."""
+        trip = self.trip_of_shot.get(place)
+        return trip is not None and trip.is_technical
 
     def _new_chance(self, seconds: float, start_type: str) -> Chance:
         open_ = self.open
@@ -508,9 +577,10 @@ class _Walk:
         """End the open possession at the jump ball the defense won, with no turnover charged."""
         open_ = self.open
         assert open_ is not None and open_.chance is not None and open_.jump is not None
-        tip = self.actions[open_.jump]
-        self._close_chance(open_.chance, open_.jump, tip.elapsed_seconds, JUMP_BALL)
-        self._pass_ball(tip, DEAD_BALL)
+        jump = open_.jump
+        tip = self.actions[jump]
+        self._close_chance(open_.chance, jump, tip.elapsed_seconds, JUMP_BALL)
+        self._pass_ball(tip, DEAD_BALL, self.before[jump])
 
     def _give_ball(self, team_id: int, place: int, event: Event, foul: int | None = None) -> Chance:
         """Make sure the team has the ball and a chance in play, before an action of its own.
@@ -526,6 +596,7 @@ class _Walk:
             open_ = self.open
             assert open_ is not None
         elif open_.offense != team_id:
+            state = self._as_gained(place, self.other[team_id])
             if open_.waiting_for == _REBOUND:
                 # The defense came away with a miss, and the feed has no rebound for it.
                 self.built.no_rebound += 1
@@ -537,15 +608,15 @@ class _Walk:
                 if foul is None:
                     # An offensive foul the scorer charged no turnover for.
                     foul = open_.own_foul
-                by_offense = foul is not None and self.actions[foul].team_id == open_.offense
-                if not by_offense:
+                at, end_type = place, UNLOGGED
+                if foul is not None and self.actions[foul].team_id == open_.offense:
+                    at, end_type, state = foul, OWN_FOUL, self.before[foul + 1]
+                else:
                     self.built.breaks.append(event.action_number)
                 start_type = DEAD_BALL
                 if open_.chance is not None:
-                    at = foul if by_offense and foul is not None else place
-                    end_type = OWN_FOUL if by_offense else UNLOGGED
                     self._close_chance(open_.chance, at, self.actions[at].elapsed_seconds, end_type)
-            self._pass_ball(event, start_type)
+            self._pass_ball(event, start_type, state)
             open_ = self.open
             assert open_ is not None
         # The offense acts: a jump ball it lost before this cost it nothing, or is in its turnover. So
@@ -582,16 +653,18 @@ class _Walk:
                 period = event.period
                 start = float(events.period_start_seconds(period))
                 self.running.start_period(period)
-                self._start(period, start, float(events.period_seconds(period)), PERIOD_START, None)
+                state = self.running.state(float(events.period_seconds(period)))
+                self._start(period, start, state, PERIOD_START, None)
+            before = self.running.state(event.clock_seconds)
+            self.before.append(before)
+            # The rule's answer, before a foul is counted, against the feed's tag on the foul.
             if (
                 event.action_type == events.FOUL
                 and event.sub_type in TEAM_FOULS
                 and event.team_id is not None
+                and before.in_penalty(event.team_id) != event.has(IN_PENALTY)
             ):
-                # The rule's answer, before this foul is counted, against the feed's tag on the foul.
-                said = self.running.state(event.clock_seconds).in_penalty(event.team_id)
-                if said != event.has(IN_PENALTY):
-                    self.built.penalty_disagreements += 1
+                self.built.penalty_disagreements += 1
             self.running.add(event)
             self._act(place, event)
         if period is not None:
@@ -745,20 +818,7 @@ class _Walk:
             return
         open_ = self.open
         assert open_ is not None
-        waiting = open_.trip
-        if (
-            waiting is not None
-            and waiting is not trip
-            and not waiting.is_complete
-            and open_.offense == event.team_id
-            and open_.waiting_for == _FREE_THROWS
-        ):
-            # The feed numbers the rest of a trip another way: 1 of 3, then 2 of 2. The rest has the
-            # first part's foul.
-            open_.trip = trip
-            if trip.foul is None and place == trip.shots[0]:
-                self.built.trips_without_foul -= 1
-        elif open_.trip is not trip or open_.offense != event.team_id:
+        if open_.trip is not trip or open_.offense != event.team_id:
             # The first free throw of a trip that ends the chance in play, at its foul.
             foul = self.actions[trip.foul] if trip.foul is not None else None
             # Only a foul that gives free throws and the ball, or a foul in a fight for a loose ball,

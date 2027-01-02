@@ -85,7 +85,8 @@ happened, so the files forced these rules:
 
 - **Free throws are tied to their foul first.** A technical foul's free throw is in no possession and
   its point is counted apart. Free throws that follow the team's own made shot or made last free throw,
-  with the ball not in play in between, belong to the chance that scored.
+  in the same play, belong to the chance that scored. Since 2027-01-02 that takes more than the other
+  team having no action in between: see below.
 - **Fouls that give free throws and the ball.** The free throws of a flagrant, clear-path or transition
   take foul end the chance, and the offense starts a new one from a dead ball. So does the one free
   throw of a foul away from the play, and of a foul the feed calls a take foul. Two free throws for a
@@ -104,6 +105,19 @@ happened, so the files forced these rules:
 - **Rebounds.** A team rebound to the defense starts the next possession from a dead ball. The rebound
   the feed logs after a missed first free throw is in no chance.
 - **A steal's own row** is in the possession it starts, since the feed logs it after the turnover.
+
+**Changed 2027-01-02**, after a review. Every game in the archive was run before and after. About 190 of
+7,000 games have other chances or possessions, and every game that loaded still loads.
+
+- **Free throws after a score are tied to it by the play.** A shooting foul gives one free throw on a
+  made shot, and more only on a miss, so more than one is never the score's. Any other foul has to come
+  within two seconds of the made shot, and at the same time as the made free throw. Before, a flagrant
+  or loose-ball foul the next offense made ten seconds later was put on the basket before it.
+- **A possession starts from the game as the team gained the ball.** Where the feed shows a change of
+  ball only by the next team's own action, such as a basket after a jump ball, the margin and the
+  penalty at the start had that action's points and the fouls before it. They are now read before them.
+- **A trip numbered in two parts** is made one where the trips are found, so the box score test sees one
+  trip too.
 
 ## A seventh way a possession ends
 
@@ -169,7 +183,7 @@ with no rebound (8).
 - Spells that an earlier load worked out from the play-by-play are kept by a later load that has
   neither spells nor events to put in their place.
 - Every row carries the live play-by-play file it came from and the version of the `events` parser.
-  That version is now 2, so a database where step R4 already read the play-by-plays reads them again.
+  Raising it has every game read again the next time the games are parsed.
 
 ## Where this departs from the design
 

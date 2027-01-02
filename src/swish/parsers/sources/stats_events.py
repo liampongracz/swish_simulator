@@ -7,7 +7,8 @@ gives each action the number the live feed gives it, so the two can be laid side
 
 It has less in it than the live feed: no fouled player, no official, no tags, and one player a row. A
 steal or a block is a second row under the number of the turnover or the shot, and the player who
-assisted is only a name in the description. The reader puts both on the action they belong to.
+assisted is only a name in the description. So is the player who blocked a heave. The reader puts each on
+the action it belongs to.
 
 Nothing here opens a file or the database.
 """
@@ -53,6 +54,7 @@ FIRST_TEAM_ID = 1610612737
 _ASSIST = re.compile(r"\(([^()]+?) \d+ AST\)")
 _STEAL = re.compile(r"\bSTEAL\b")
 _BLOCK = re.compile(r"\bBLOCK\b")
+_BLOCKED_BY = re.compile(r"^(.+?) BLOCK\b")
 _FREE_THROW = re.compile(r"^Free Throw\s*")
 
 
@@ -141,6 +143,17 @@ def _names(actions: list[dict[str, Any]]) -> dict[tuple[int, str], set[int]]:
     return found
 
 
+def _blocker(description: str, names: dict[tuple[int, str], set[int]]) -> int | None:
+    """Who blocked a heave. Its row has neither his ID nor his team, so his name has to be one player's
+    alone in the whole game."""
+    found = _BLOCKED_BY.search(description)
+    if found is None:
+        return None
+    name = plain(found.group(1))
+    who = set().union(*(players for (_, other), players in names.items() if other == name))
+    return next(iter(who)) if len(who) == 1 else None
+
+
 def _event(action: dict[str, Any], names: dict[tuple[int, str], set[int]], unknown: set[str]) -> StatsEvent:
     words = str(action["actionType"])
     action_type = _TYPES.get(words) or code(words) or words
@@ -214,7 +227,11 @@ def read_stats_events(content: bytes) -> StatsLog:
                 continue
             # A row with no type of its own is the steal or the block of the action above it.
             description, credited = str(action.get("description") or ""), _player(action.get("personId"))
-            if number not in found or credited is None:
+            if number not in found:
+                continue
+            if credited is None and found[number].action_type == events.HEAVE:
+                credited = _blocker(description, names)
+            if credited is None:
                 continue
             if _STEAL.search(description):
                 found[number] = replace(found[number], steal_player_id=credited)
