@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 
 import duckdb
 
-from swish.common import ParserVersions, Paths, write_whole
+from swish.common import EASTERN, ParserVersions, Paths, write_whole
 from swish.parsers import queries, worklist
 from swish.parsers.sources import (
     box_scores,
@@ -43,8 +43,9 @@ PARSERS = {
     **dict.fromkeys(odds.FILES, odds.PARSER),
 }
 
-# The parsers of the pre-game files, which are read within a minute or two of their pull.
-PREGAME = (injury_reports.PARSER, referees.PARSER, lineups.PARSER, odds.PARSER)
+# The parsers whose files are wanted the same day, and are read within a minute or two of their pull: the
+# pre-game files, and the transaction log, whose afternoon copy has the day's moves for the evening.
+PREGAME = (transactions.PARSER, injury_reports.PARSER, referees.PARSER, lineups.PARSER, odds.PARSER)
 
 # A file that has waited this long was passed over by the run that should have read it.
 WAITING = timedelta(hours=1)
@@ -71,7 +72,7 @@ class HeldGame:
     game_date: date
     step: str
     message: str | None
-    # True when no load of the game was held before ``LATELY`` ago.
+    # True when the game wasn't held yet ``LATELY`` ago: it had no load then, or a full one.
     is_new: bool
 
 
@@ -100,7 +101,8 @@ def standing(db: duckdb.DuckDBPyConnection, versions: ParserVersions, now: datet
     files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now - WAITING]).fetchall()
     held = db.execute(queries.HELD_SINCE, [since]).fetchall()
     [(loaded,)] = db.execute(queries.LOADED_SINCE, [since]).fetchall()
-    [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.date()]).fetchall()
+    # A game's day is the Eastern one.
+    [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.astimezone(EASTERN).date()]).fetchall()
     names = db.execute(queries.ID_MAP_COUNTS).fetchall()
 
     waiting: dict[str, int] = {}

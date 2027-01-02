@@ -84,6 +84,7 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("pulls", "warn", f"{YESTERDAY} has no plan."),
         ("games", "warn", "The database hasn't been made yet, so no game is loaded."),
         ("names", "ok", None),
+        ("coaches", "ok", None),
         ("credits", "ok", None),
         ("lanes", "fail", "Cron is not starting: fetch, react, run, bulk."),
         ("morning_chain", "ok", None),
@@ -94,10 +95,11 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
-    assert [health.line(item) for item in items[:5]] == [
+    assert [health.line(item) for item in items[:6]] == [
         f"  warn pulls          {YESTERDAY} has no plan.",
         "  warn games          The database hasn't been made yet, so no game is loaded.",
         "  ok   names",
+        "  ok   coaches",
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
     ]
@@ -644,6 +646,32 @@ def test_the_names_item_speaks_when_more_names_wait_than_the_last_summary_had(
     tomorrow = DAY + timedelta(days=1)
     assert health.waiting_names(runtime, tomorrow, SEVEN + timedelta(days=1)) == Item(
         "names", "ok", {"waiting": 9, "by_source": {"nba_injury": 9}}
+    )
+
+
+def test_the_coaches_item_speaks_of_a_team_the_nba_names_another_head_coach_for(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(runtime.paths.home)
+    clock = FakeClock(SEVEN - timedelta(hours=3))
+    roster = raw("nba_stats/commonteamroster_1610612747_2024-25")
+    save(paths, clock, "commonteamroster", roster, season="2026-27", label="LAL")
+    parsed(runtime, monkeypatch, SEVEN - timedelta(hours=2))
+
+    assert health.head_coaches(runtime, DAY, SEVEN) == Item("coaches", "ok", {"teams": 1, "differ": []})
+
+    with visit(paths) as db:
+        db.execute("UPDATE ref.coach_spells SET coach = 'Darvin Ham' WHERE team = 'LAL' AND to_date IS NULL")
+    item = health.head_coaches(runtime, DAY, SEVEN)
+    assert item.value == {
+        "teams": 1,
+        "differ": [{"team": "LAL", "listed": "Darvin Ham", "named": "JJ Redick"}],
+    }
+    assert (item.status, item.message) == (
+        "warn",
+        "The NBA's rosters name another head coach than the list: LAL has JJ Redick and the list Darvin "
+        "Ham. database/seeds/ref.coach_spells.csv needs the day the old one's time ended and a row for "
+        "the new one.",
     )
 
 

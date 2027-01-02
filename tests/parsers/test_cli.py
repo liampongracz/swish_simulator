@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from swish.cli import app
 from swish.common import Paths, SwishError
-from swish.parsers import cli
+from swish.parsers import cli, game_load
 from tests.helpers import FakeClock, seeded_database
 from tests.parsers.helpers import (
     CELTICS_BUCKS,
@@ -503,10 +503,13 @@ def test_the_held_command_lists_each_held_game_and_the_games_command_counts_the_
     )
     said = run("games").splitlines()
 
-    assert said[0] == "Loaded 2 games, 2 with every player's spells on the floor."
-    assert said[13:17] == [
-        "1 game passed the box score test and has its events, possessions, chances and stints loaded. In 1 "
-        "game with no usable rotation the spells were worked out from the play-by-play.",
+    assert said[0] == "Loaded 2 games, 1 with every player's spells on the floor."
+    assert (
+        "The spells of 1 held game stay as the last full load left them, with the events built on them."
+        in said
+    )
+    assert said[14:18] == [
+        "1 game passed the box score test and has its events, possessions, chances and stints loaded.",
         "1 line of the corrections file was used, on 1 game.",
         "1 game is held at the step corrections and keeps the events it had:",
         f"  0022101198: {why}",
@@ -942,12 +945,56 @@ def test_the_names_command_matches_every_name_and_lists_the_ones_that_wait(paths
         "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
         "then run `swish db seed` and `swish parse names`.",
     ]
+    # A player a game lists whom nothing gives a name.
+    list_in_box_score(paths, game, WIZARDS, 9)
+    assert run("names").splitlines()[-1] == (
+        "1 player listed for a game with no name in ref.players or in the seed file, so nothing printed can "
+        "be matched: 9."
+    )
     # The game's files here have no play-by-play, so it is held at the events.
     assert run("status").splitlines()[-4:] == [
         "ref.id_map, the names matched to players:",
         "  nba_injury 9 names matched, 2 waiting for review",
         "  odds_api   17 names matched, 0 waiting for review",
         "1 game is held. `swish parse held` lists each with its reason.",
+    ]
+
+
+def test_the_transactions_command_says_when_the_log_it_has_is_kept(paths: Paths) -> None:
+    clock = FakeClock(datetime(2026, 12, 3, 21, 30, tzinfo=UTC))
+    log = raw("nba_transactions/player_movement_some_moves")
+    saved = save(paths, clock, "player_movement", log, source="nba_transactions", season="2026-27")
+    run("transactions")
+    # A newer version of the parser reads every copy again, and this one is gone from the disk.
+    rows(paths, "UPDATE ops.source_files SET parser_version = 0 WHERE file_id = ? RETURNING file_id", saved)
+    [(path,)] = rows(paths, "SELECT path FROM ops.source_files WHERE file_id = ?", saved)
+    (paths.data / path).unlink()
+
+    said = run("transactions", code=1).splitlines()
+
+    assert said[0] == (
+        "ref.transactions stays as it was. The run had to start again from the first copy, and a copy it "
+        "needs can't be read now. The next run tries again."
+    )
+    assert any(path in line for line in said[1:])
+    assert rows(paths, "SELECT count(*) FROM ref.transactions") == [(31,)]
+
+
+def test_the_games_command_names_a_game_that_met_an_error_and_ends_badly(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_game(paths, FakeClock(FETCHED), SPURS_ROCKETS)
+
+    def breaks(*_: object) -> None:
+        raise LookupError("a hole in the parser")
+
+    monkeypatch.setattr(game_load, "assemble", breaks)
+    said = run("games", code=1).splitlines()
+
+    assert said == [
+        "Loaded 0 games, 0 with every player's spells on the floor.",
+        "1 game met an error the parser didn't expect, keeps what it had and is tried again by the next run:",
+        "  0022500615: LookupError: a hole in the parser",
     ]
 
 

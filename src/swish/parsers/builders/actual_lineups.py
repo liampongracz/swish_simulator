@@ -5,7 +5,7 @@ happened, and pregame.lineups holds it beside them as the type ``actual``, so th
 five can be scored against it and a past game can be run with the lineup it was played with.
 
 A game's rows are written when its box score is first loaded, and again when the box score is loaded
-again. They are known from the game's tip.
+again, the schedule moves the tip or the parser's version is raised. They are known from the game's tip.
 """
 
 from dataclasses import dataclass
@@ -31,9 +31,10 @@ class Built:
 
 
 def build(paths: Paths, version: int, now: datetime) -> Built:
-    """Write the actual lineup of every game whose box score is newer than it."""
+    """Write the actual lineup of every game that has none by the box score, the tip and the version of
+    the parser as they are now."""
     with visit(paths) as db, transaction(db):
-        due = [game_id for (game_id,) in db.execute(queries.ACTUAL_LINEUPS_DUE).fetchall()]
+        due = [game_id for (game_id,) in db.execute(queries.ACTUAL_LINEUPS_DUE, [version]).fetchall()]
         db.execute(queries.DELETE_ACTUAL_LINEUPS, [due])
         rows: list[tuple[Any, ...]] = [
             (

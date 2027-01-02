@@ -406,6 +406,7 @@ def disk_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
 
 # What each parser calls its files, for a message.
 _FILES = {
+    "transactions": "copy of the transaction log",
     "injury_reports": "injury report",
     "referees": "copy of the referee page",
     "lineups": "copy of the lineups file",
@@ -415,11 +416,13 @@ _FILES = {
 
 def parse_failed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     """A file fetched in the last day that its parser couldn't read, from the list the parsers keep
-    in a file. A pre-game file is wanted today, so it speaks at once. The others wait for the morning."""
+    in a file. A pre-game file and the transaction log are wanted today, so they speak at once. The others
+    wait for the morning."""
     problems = []
     for failed in parsers.read_failures(runtime.paths):
         thing = _FILES.get(failed.parser, f"{failed.parser} file")
-        count = f"{failed.files:,} {thing}s" if failed.files != 1 else f"1 {thing}"
+        several = thing.replace("copy of", "copies of") if thing.startswith("copy of") else f"{thing}s"
+        count = f"{failed.files:,} {several}" if failed.files != 1 else f"1 {thing}"
         newest = "It is" if failed.files == 1 else "The newest is"
         problems.append(
             Problem(

@@ -16,9 +16,11 @@ written afresh.
   so. If the game may still be put on the schedule (``worklist.may_come``) the copy waits, and is read
   again once a schedule has been loaded.
 - **A copy fetched long after the day**, which the archive marks as a backfill, shows only how the
-  file ended up. Its entry for a team is written as known 20 minutes before the tip, which is about
-  when starters are confirmed, and only where no copy from the day itself has the team's confirmed
-  five from before the tip.
+  file ended up. A team's confirmed five there is written as known 20 minutes before the tip, which is
+  about when starters are confirmed, and only where no copy from the day itself has the team's
+  confirmed five from before the tip. An entry with no confirmed five is left to the box score, below.
+- **A copy read before that can't be read now** keeps the rows it gave and its mark, and the rest of
+  the day is read without it.
 
 Then the builders write, from each loaded game's box score, the actual lineup it was played with and
 a confirmed lineup for each team whose own the file doesn't have from before the tip.
@@ -43,7 +45,7 @@ from swish.parsers.sources.lineups import (
     CONFIRMED_BEFORE_TIP,
     FILES,
     PARSER,
-    SOURCE,
+    STARTERS,
     GameLineups,
     TeamLineup,
 )
@@ -92,6 +94,8 @@ class Day:
     confirmed: set[tuple[str, int]] = field(default_factory=set)
     # Each team's entry in the newest backfilled copy, with that copy.
     backfilled: dict[tuple[str, int], tuple[TeamLineup, ListedFile]] = field(default_factory=dict)
+    # Copies read before that can't be read now, whose rows stay.
+    kept: set[int] = field(default_factory=set)
 
 
 def check(games: tuple[GameLineups, ...], known: dict[str, KnownGame]) -> list[str]:
@@ -144,7 +148,9 @@ def _rows(
 
 
 def _has_five(team: TeamLineup) -> bool:
-    return any(player.is_starter for player in team.players)
+    """Whether the entry is a confirmed five. An active list is of the same type, with no starters."""
+    starters = sum(player.is_starter is True for player in team.players)
+    return team.lineup_type == CONFIRMED and starters == STARTERS
 
 
 def _read_day(
@@ -163,7 +169,10 @@ def _read_day(
             left_out = check(games, known)
         except (ParserError, ArchiveError) as error:
             report.failures.append(f"{file.path}: {error}")
-            day.marks.append(worklist.failed(file, error))
+            if file.was_read:
+                day.kept.add(file.file_id)
+            else:
+                day.marks.append(worklist.failed(file, error))
             continue
         report.copies += 1
         report.left_out.update(left_out)
@@ -180,7 +189,7 @@ def _read_day(
                     day.rows.extend(_rows(game.game_id, team, file.fetched_at, file, version, now))
                     report.versions[team.lineup_type] += 1
                     before_tip = found.tip_at is not None and file.fetched_at < found.tip_at
-                    if team.lineup_type == CONFIRMED and _has_five(team) and before_tip:
+                    if _has_five(team) and before_tip:
                         day.confirmed.add(key)
         if not file.is_due(PARSER, version):
             continue
@@ -192,7 +201,7 @@ def _read_day(
             day.marks.append(Mark(file.file_id, worklist.PARSED, note))
     for key, (team, file) in sorted(day.backfilled.items()):
         tip_at = known[key[0]].tip_at
-        if key in day.confirmed or tip_at is None:
+        if key in day.confirmed or tip_at is None or not _has_five(team):
             continue
         day.rows.extend(_rows(key[0], team, tip_at - CONFIRMED_BEFORE_TIP, file, version, now))
         report.versions[team.lineup_type] += 1
@@ -236,15 +245,15 @@ def load_lineups(paths: Paths, version: int, now: datetime) -> LineupsReport:
         )
         rows.extend(day.rows)
         marks.extend(day.marks)
-        replaced.extend(file.file_id for file in files)
+        replaced.extend(file.file_id for file in files if file.file_id not in day.kept)
     report.rows = len(rows)
     if due:
         with visit(paths) as db, transaction(db):
             db.execute(queries.DELETE_LINEUPS_OF_FILES, [replaced])
-            # A backfilled copy's rows are dated as a recovered lineup's are, so those go first. The
-            # builder puts back the ones still wanted.
+            # A backfilled copy's rows are dated as a recovered lineup's are, and as an older backfilled
+            # copy's, so those go first. The builder puts back the recovered ones still wanted.
             backfilled = sorted({row[0] for row in rows if row[_IS_BACKFILL]})
-            db.execute(queries.DELETE_RECOVERED_LINEUPS_OF_GAMES, [SOURCE, backfilled])
+            db.execute(queries.DELETE_BACKFILLED_LINEUPS_OF_GAMES, [backfilled])
             if rows:
                 db.execute(queries.INSERT_LINEUPS, [list(column) for column in zip(*rows, strict=True)])
             worklist.mark(db, marks, PARSER, version, now)

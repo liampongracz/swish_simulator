@@ -47,13 +47,17 @@ finished file.
 | A replay took a call back and an action stayed in | 2: 0022400758, 0022400862 | The turnover that went with an overturned offensive foul is dropped. A rebound the feed gave to the wrong team is set to the right one. The box score still counts both the old way, so those counts are waived |
 | A player's count differs from his box score line | 6: 0022100493, 0042100213, 0022200081, 0022300016, 0022300253, 0022300324 | Waived: 9 counts, each an assist, a foul or a steal that the two files give differently |
 | A team's own turnovers differ from the summary by one | 4: 0022101135, 0042100171, 0022200323, 0042300303 | Waived |
-| A free throw numbered 1 of 3 on a foul that gives two | 1: 0022401150 | Set to 1 of 2 |
+| A free throw numbered 1 of 3 on a foul that gives two | 1: 0022401150 | Set to 1 of 2, and a parser rule since 2027-01-02 |
 | The first five actions of the game are out of order | 1: 0022600045 | Two actions moved |
 | A trip to the line that no chance ends with | 1: 0022600129 | A parser rule, below |
 | A player acts while off the floor | 2: 0022600302, and 0022600330, played since step R5 | A parser rule, below |
 | No usable play-by-play | 3: 0022600009, 0022600101, 0022600126 | Still held |
 
 The file's 32 lines are 25 waivers, 3 reorders, 3 sets and 1 drop. No game needed an action added.
+
+Changed 2027-01-02. The line for 0022401150 is gone: the builder now reads a trip numbered in two parts
+as one trip by itself. 0022600389 has a line, a waiver like the first nine: Detroit scored and then got
+free throws from Cleveland, and neither play-by-play says how Cleveland lost the ball in between.
 
 **Where nothing says which file is right, the play-by-play is kept as it is.** In ten games the box
 score and the play-by-play disagree on one count and no third source settles it. The waiver accepts

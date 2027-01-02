@@ -109,11 +109,12 @@ def test_a_roster_gives_each_players_birth_date() -> None:
     )
     assert all(facts.birth_date is not None for facts in players.values())
 
-    # Between seasons a team's roster can come back with nobody on it.
-    assert (
-        reference.read_roster(changed(raw(ROSTER), lambda whole: whole["resultSets"][0]["rowSet"].clear()))
-        == []
-    )
+    # Between seasons a team's roster can come back with nobody on it. Only the request says whose it is.
+    empty = changed(raw(ROSTER), lambda whole: whole["resultSets"][0]["rowSet"].clear())
+    assert reference.read_roster(empty) == []
+    assert reference.read_roster_list(empty) == (1610612747, [])
+    with pytest.raises(ParserError, match="names 0 teams"):
+        reference.read_roster_list(changed(empty, lambda whole: whole["parameters"].pop("TeamID")))
 
 
 def test_a_players_details_give_his_birth_date_and_the_rest() -> None:

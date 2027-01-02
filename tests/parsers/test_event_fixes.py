@@ -288,6 +288,7 @@ def test_a_heave_the_league_gave_to_its_shooter_is_his_missed_shot() -> None:
             "teamId": SPURS,
             "shotValue": 3,
             "shotResult": "Missed",
+            "description": "MISS Castle 3PT Jump Shot",
             "xLegacy": -120,
             "yLegacy": 790,
         }
@@ -303,8 +304,61 @@ def test_a_heave_the_league_gave_to_its_shooter_is_his_missed_shot() -> None:
         SPURS,
     )
     assert (shot.is_made, shot.shot_value, shot.x_ft, shot.y_ft) == (False, 3, -12.0, 79.0)
+    # The live feed's words are of the team's heave: the second file's name him.
+    assert (action(log, 517).description, shot.description) == ("SAS Heave", "MISS Castle 3PT Jump Shot")
     before, after = log.tally().players[CASTLE], found.log.tally().players[CASTLE]
     assert (after["fga"], after["fg3a"]) == (before["fga"] + 1, before["fg3a"] + 1)
+
+
+def blocked_heave(live: int | None, second: str | None) -> tuple[Change, Change]:
+    """The heave of a game blocked by a player in the live feed, and by a name in the second file, which
+    has neither the ID nor the team of who blocks a heave."""
+
+    def in_live(actions: list[dict[str, Any]]) -> None:
+        if live is not None:
+            row(actions, 517)["blockPersonId"] = live
+            at = next(place for place, one in enumerate(actions) if one["actionNumber"] == 517)
+            own = {"actionType": "block", "subType": "", "personId": live, "teamId": ROCKETS}
+            actions.insert(at + 1, actions[at] | own | {"actionNumber": 5170, "orderNumber": 5086000})
+
+    def in_second(actions: list[dict[str, Any]]) -> None:
+        if second is not None:
+            at = next(place for place, one in enumerate(actions) if one["actionNumber"] == 517)
+            words = {"actionType": "", "personId": 0, "teamId": 0, "description": f"{second} BLOCK (2 BLK)"}
+            actions.insert(at + 1, actions[at] | words)
+
+    return in_live, in_second
+
+
+@pytest.mark.parametrize(
+    ("live", "second", "blocked_by"),
+    [
+        (None, "Okogie", OKOGIE),
+        (THOMPSON, "Okogie", OKOGIE),
+        (OKOGIE, "Okogie", OKOGIE),
+        # The second file can lack the block on a heave that the box score counts.
+        (OKOGIE, None, OKOGIE),
+        # No player has this name, so nothing says whose the block is.
+        (OKOGIE, "Nobody", OKOGIE),
+    ],
+)
+def test_a_block_on_a_heave_is_given_to_the_player_the_second_file_names(
+    live: int | None, second: str | None, blocked_by: int
+) -> None:
+    in_live, in_second = blocked_heave(live, second)
+
+    log, found = fixed(SPURS_ROCKETS, live=in_live, second=in_second)
+
+    assert action(found.log, 517).block_player_id == blocked_by
+    assert found.fixes == (() if live == blocked_by else (Fix(517, "block", live, blocked_by),))
+    if live is not None:
+        assert action(found.log, 5170).player_id == blocked_by
+    blocks = {player: log.tally().players[player]["blk"] for player in (OKOGIE, THOMPSON)}
+    if live != blocked_by:
+        blocks[OKOGIE] += 1
+        if live is not None:
+            blocks[live] -= 1
+    assert {player: found.log.tally().players[player]["blk"] for player in blocks} == blocks
 
 
 def test_a_shot_the_league_ruled_a_heave_is_no_ones_shot() -> None:
@@ -335,6 +389,93 @@ def test_a_steal_taken_away_takes_the_feeds_own_row_with_it() -> None:
     assert sorted(set(numbers(log)) - set(numbers(found.log))) == [55]
     assert action(found.log, 54).steal_player_id is None
     assert found.log.tally().players[BARNES]["stl"] == log.tally().players[BARNES]["stl"] - 1
+
+
+def test_a_made_shot_ruled_a_miss_has_no_assist() -> None:
+    def missed(actions: list[dict[str, Any]]) -> None:
+        row(actions, 12).update({"actionType": "Missed Shot", "shotResult": "Missed", "description": "MISS"})
+
+    log, found = fixed(SPURS_ROCKETS, second=missed)
+
+    assert found.fixes == (Fix(12, "made", True, False), Fix(12, "assist", SENGUN, None))
+    assert (action(found.log, 12).is_made, action(found.log, 12).assist_player_id) == (False, None)
+    before, after = log.tally().players[SENGUN], found.log.tally().players[SENGUN]
+    assert after["ast"] == before["ast"] - 1
+
+
+def one_apart(actions: list[dict[str, Any]]) -> None:
+    """Number the actions as the live feed does from 2026-27 on, each right after the one before."""
+    for place, one in enumerate(sorted(actions, key=lambda one: one["orderNumber"])):
+        one["orderNumber"] = 10_000 + place
+
+
+def test_actions_put_in_keep_their_place_where_the_order_numbers_leave_no_room() -> None:
+    def lacking(actions: list[dict[str, Any]]) -> None:
+        without(7, 8, 45)(actions)
+        one_apart(actions)
+
+    log, found = fixed(SPURS_ROCKETS, live=lacking)
+    whole, _ = fixed(SPURS_ROCKETS)
+
+    assert numbers(found.log) == numbers(whole)
+    orders = [event.order_number for event in found.log.events]
+    assert orders == sorted(set(orders))
+    # Nothing before the first one moves, and what follows moves by as many as were put in before it.
+    assert action(found.log, 4).order_number == action(log, 4).order_number
+    assert action(found.log, 9).order_number == action(log, 9).order_number + 2
+    assert action(found.log, 47).order_number == action(log, 47).order_number + 3
+
+
+def test_order_numbers_with_room_between_them_stay_as_they_are() -> None:
+    log, found = fixed(SPURS_ROCKETS, live=without(7, 8))
+
+    assert action(found.log, 7).order_number == action(log, 4).order_number + 1
+    assert action(found.log, 8).order_number == action(log, 4).order_number + 2
+    assert {event.order_number for event in log.events} < {event.order_number for event in found.log.events}
+
+
+def test_a_rebound_moved_to_the_other_team_has_its_kind_from_the_second_file_when_the_miss_is_gone() -> None:
+    # The live feed never had Castle's miss, which the second file has before the rebound.
+    def to_the_spurs(actions: list[dict[str, Any]]) -> None:
+        row(actions, 8).update({"personId": CASTLE, "teamId": SPURS, "description": "Castle REBOUND"})
+
+    _, found = fixed(SPURS_ROCKETS, live=without(7), second=to_the_spurs)
+
+    assert found.fixes[:3] == (
+        Fix(8, "player", SENGUN, CASTLE),
+        Fix(8, "team", ROCKETS, SPURS),
+        Fix(8, "rebound_kind", "defensive", "offensive"),
+    )
+    assert action(found.log, 8).sub_type == "offensive"
+
+
+def renumber(changes: dict[int, int], clock: str | None = None) -> Change:
+    """The second file with some of its actions under other numbers, as when the NBA writes them again."""
+
+    def change(actions: list[dict[str, Any]]) -> None:
+        for one in actions:
+            if one["actionNumber"] in changes:
+                one["actionNumber"] = changes[one["actionNumber"]]
+                one["clock"] = clock or one["clock"]
+
+    return change
+
+
+def test_an_action_the_second_file_has_under_another_number_is_the_same_action() -> None:
+    log = read_events(game_file(SPURS_ROCKETS, PLAY_BY_PLAY, LIVE))
+
+    def read(change: Change) -> Fixed:
+        stats = read_stats_events(_actions(game_file(SPURS_ROCKETS, SECOND_PLAY_BY_PLAY), change))
+        return event_fixes.apply_fixes(log, event_fixes.renumbered(stats, log), ROCKETS, SPURS)
+
+    # A foul and its free throws, at their own moment and a second and a half off.
+    again = {26: 9026, 28: 9028}
+    assert read(renumber(again)) == Fixed(log, ())
+    assert read(renumber(again, clock="PT09M40.50S")) == Fixed(log, ())
+
+    # At another moment of the period it is another free throw: one is taken out and one put in.
+    other = read(renumber(again, clock="PT09M30.00S"))
+    assert [(fix.action_number, fix.kind) for fix in other.fixes] == [(28, "dropped"), (9028, "added")]
 
 
 def test_a_shot_and_a_rebound_the_live_feed_lacks_are_put_in_in_order() -> None:

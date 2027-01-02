@@ -29,7 +29,7 @@ Nothing here opens a file or the database, and nothing reads a clock.
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -170,6 +170,8 @@ class GameLoad:
     lines: list[TeamLine] = field(default_factory=list)
     # Whether the spells were worked out from the play-by-play, for a game with no usable rotation.
     spells_from_play_by_play: bool = False
+    # Whether the game, loaded in full before and held now, was left the spells it had.
+    kept_spells: bool = False
     # The rows of the event tables. Empty unless the game is loaded in full.
     events: list[Row] = field(default_factory=list)
     possessions: list[Row] = field(default_factory=list)
@@ -265,6 +267,9 @@ def assemble(
     file.
     """
     box = files.box.value
+    if files.events is not None and files.stats_events is not None:
+        stats = event_fixes.renumbered(files.stats_events.value, files.events.value)
+        files = replace(files, stats_events=replace(files.stats_events, value=stats))
     load = GameLoad(
         game_id=game.game_id,
         status=BOX_ONLY,

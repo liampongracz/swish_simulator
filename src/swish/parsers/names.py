@@ -161,7 +161,8 @@ class PlayerNames:
         cls, players: Iterable[tuple[int, str]], other_names: Iterable[tuple[str, str, int]]
     ) -> "PlayerNames":
         """Build the matcher from the ``(player_id, full_name)`` rows of ref.players and the
-        ``(source, name, player_id)`` lines of ref.player_names."""
+        ``(source, name, player_id)`` lines of ref.player_names. A player with no row in ref.players, as
+        some who were only ever on a two-way or a camp contract, goes by the first of his lines."""
         by_name: dict[str, set[int]] = {}
         plain: dict[str, set[int]] = {}
         names: dict[int, str] = {}
@@ -170,7 +171,8 @@ class PlayerNames:
             by_name.setdefault(clean(name), set()).add(player_id)
             plain.setdefault(without_suffix(clean(name)), set()).add(player_id)
         other: dict[tuple[str, str], set[int]] = {}
-        for source, name, player_id in other_names:
+        for source, name, player_id in sorted(other_names):
+            names.setdefault(player_id, name)
             other.setdefault((source, without_suffix(clean(name))), set()).add(player_id)
         return cls(
             {name: frozenset(found) for name, found in by_name.items()},

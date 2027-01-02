@@ -196,7 +196,17 @@ def _games_report(report: GamesReport) -> None:
         "couldn't be loaded and keeps what it had",
         "couldn't be loaded and keep what they had",
     )
+    _games(
+        report.broke,
+        "met an error the parser didn't expect, keeps what it had and is tried again by the next run",
+        "met an error the parser didn't expect, keep what they had and are tried again by the next run",
+    )
     _games(report.without_spells, "was loaded without spells", "were loaded without spells")
+    if report.kept_spells:
+        typer.echo(
+            f"The spells of {_many(report.kept_spells, 'held game')} stay as the last full load left them, "
+            "with the events built on them."
+        )
     if report.loaded:
         typer.echo(
             f"The play-by-play's running score follows its actions in {_many(report.with_events, 'game')}. "
@@ -290,9 +300,9 @@ def games_command(
     report_run(
         rows=sum(report.rows.values()),
         message=f"{_many(report.loaded, 'game')} loaded",
-        partial=bool(report.failed or report.failures or report.not_scheduled or report.left),
+        partial=bool(report.failed or report.broke or report.failures or report.not_scheduled or report.left),
     )
-    if report.failed or report.failures:
+    if report.failed or report.broke or report.failures:
         raise typer.Exit(1)
 
 
@@ -697,6 +707,12 @@ def names_command(context: typer.Context) -> None:
             "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
             "then run `swish db seed` and `swish parse names`."
         )
+    if built.nameless:
+        who = ", ".join(str(player_id) for player_id in built.nameless[:NAMED])
+        typer.echo(
+            f"{_many(len(built.nameless), 'player')} listed for a game with no name in ref.players or in the "
+            f"seed file, so nothing printed can be matched: {who}."
+        )
     report_run(
         rows=sum(found.rows_changed for found in built.sources.values()),
         message=f"{_many(sum(found.names for found in built.sources.values()), 'name')} looked at",
@@ -746,6 +762,14 @@ def transactions_command(context: typer.Context) -> None:
     if not report.files and not report.failures:
         typer.echo("No copy of the transaction log is waiting to be read.")
         return
+    if report.kept:
+        typer.echo(
+            "ref.transactions stays as it was. The run had to start again from the first copy, and a copy it "
+            "needs can't be read now. The next run tries again."
+        )
+        _failures(report.failures)
+        report_run(message="a copy of the log read before can't be read now", partial=True)
+        raise typer.Exit(1)
     start = ", starting again from the first" if report.from_the_start else ""
     typer.echo(f"Read {_many(report.files, 'copy', 'copies')} of the log{start}.")
     typer.echo(

@@ -299,6 +299,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "  warn pulls          2026-11-18 has no plan.",
         "  ok   games",
         "  ok   names",
+        "  ok   coaches",
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
         "  ok   morning_chain",
@@ -315,6 +316,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "pulls",
         "games",
         "names",
+        "coaches",
         "credits",
         "lanes",
         "morning_chain",
@@ -329,6 +331,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         rows = db.execute(queries.HEALTH_CHECKS).fetchall()
     assert [(row[0], row[1], row[2]) for row in rows] == [
         (DAY, "backups", "warn"),
+        (DAY, "coaches", "ok"),
         (DAY, "credits", "ok"),
         (DAY, "disk", "ok"),
         (DAY, "drift", "ok"),

@@ -108,17 +108,24 @@ The schedule and the players are loaded file by file. A game is loaded whole:
 - `game_load.py` turns what the readers found into the game's rows and runs the checks. It opens no
   file and no database.
 - The game is written in one transaction: its old rows go and the new ones come.
+- A game that meets an error nobody expected stops no other game. Nothing of it is written, its files
+  stay on the work list, the command names it and ends badly, and the next run tries it again. An error of
+  the database that has nothing to do with the rows, such as a full disk, ends the run.
+- `ref.officials` is made again after the games, also when the run ended with an error, and by the next
+  run when an official of a loaded game isn't in it.
 - A game goes through the design's nine steps and is held at the first that fails. A traditional box
   score that is missing or doesn't add up leaves the game as it was. A live play-by-play that is
   missing, or whose running score doesn't follow its actions, holds the game at the events. After
   that come who is on the floor, possessions and chances, stints and the box score test, in
   `game_events.py`. A game held at any of them has its box scores and spells loaded and keeps the
-  events it had, or none.
+  events it had, or none. Spells that came from the play-by-play it is held for don't replace the ones its
+  events were built on, and neither does a load without any.
 - A game whose rotation doesn't put five players a side on the floor at every moment gets its spells
   from the play-by-play's substitutions, where those add up to the box score's minutes.
 - The checks that hold nothing are written in `ops.game_loads.checks` with the rest.
 - The live play-by-play is never changed after a game, and the box score is. `event_fixes.py` takes
-  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. A steal or block
+  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. An action that file
+  has under another number is found by its kind, team, player and time. A steal or block
   given to somebody who isn't in the box score, as once to a referee, is left out. They are written in
   `ops.game_loads.corrections`.
 - Step 4 is the corrections kept by hand. `corrections.py` puts the game's lines of
@@ -151,6 +158,7 @@ design.
 | `cli.py` | The `swish parse` commands. |
 | `worklist.py` | Which archive files a parser still has to read, how it marks them, and how it reads one from the archive of record. |
 | `rebuild.py` | The full rebuild: which tables the parsers fill, emptying them and putting every file back on its list, and each table's rows and fingerprint before and after. |
+| `coaches.py` | The check on `ref.coach_spells`, the list of head coaches kept by hand: each team's newest live roster names its head coach, and the health summary speaks of a team where the two differ. |
 | `standing.py` | Where the parsers stand, for the scheduler: the files that wait or couldn't be read, the games held, the names waiting, and the small file of what couldn't be read lately that the watch job reads. |
 | `names.py` | Cleaning a name, matching a team's name or code to its NBA ID through `ref.team_names`, matching an official's name to his ID, and saying which player a printed name fits among those it could mean. |
 | `seeds.py` | The seed tables the parsers read: the teams with their names, and the arenas with theirs. |
@@ -187,7 +195,7 @@ design.
 | `load_lineups.py` | Reads a day's copies in order and writes a team's entry each time it changes. |
 | `builders/actual_lineups.py` | Writes each loaded game's actual lineup, from its box score. |
 | `builders/recovered_lineups.py` | Writes a confirmed five and active list from the box score, dated 20 minutes before the tip, for each team whose own the file doesn't have from before the tip. |
-| `builders/player_names.py` | Gives each row of an injury report and each prop price its player, from the players the team or the game's two teams have listed, and keeps `ref.id_map` with the names that wait for review. Matches every name, or those of the games it is given. |
+| `builders/player_names.py` | Gives each row of an injury report and each prop price its player, from the players the team or the game's two teams have listed and, failing that, those a live roster or the transaction log brought to them, and keeps `ref.id_map` with the names that wait for review. Matches every name, or those of the games it is given. |
 | `sources/odds.py` | The odds reader: the games in one response from The Odds API, each with its prices as columns, and what was left out. |
 | `load_odds.py` | Ties each game a response lists to its game, and writes a snapshot and its prices for each one that hadn't started. A long work list is read by several processes at once. |
 | `builders/snapshot_labels.py` | Removes the snapshots taken after a game's real tip, and labels each game's morning, afternoon, pre-tip and closing snapshots. |

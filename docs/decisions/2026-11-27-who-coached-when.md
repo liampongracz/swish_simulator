@@ -20,12 +20,17 @@ hired after that season, coaches who were fired are missing, and 2015-16 has no 
    one row, not marked interim.
 4. **Live changes** come from the Reference collector's morning roster poll, which serves today's
    coaches. A head coach there who doesn't match the open row for his team raises an alert, and the file
-   is edited by hand. That check is built with the parsers.
+   is edited by hand. The check was built on 2027-01-02, in `swish.parsers.coaches`: the morning's health
+   summary warns of each such team, interim coaches included, until the file is right.
 
 ## What is in the file
 
 69 spells for the 30 teams: every coach in charge at any time from the first game of 2021-22 to
 27 November 2026, each back to the day that spell began. 14 changes came during a season.
+
+The check's first run, on 2027-01-02, found two changes the file had missed. Washington let Brian Keefe go
+on 28 November 2026, after that night's game, and Sacramento let Doug Christie go on 3 December. Adam
+Caporn and Mike Woodson took over as interim coaches, and have their rows now, 71 in all.
 
 - Every game played in 2021-22 to 2025-26, 6,605 of them, falls in exactly one spell of each of its teams.
 - For each change during a season, the last game before it and the first after it match the saved

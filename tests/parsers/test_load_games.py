@@ -1,13 +1,16 @@
 """The games loader: each finished game's box scores and spells, from the newest copy of its files."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from swish.common import Paths
+from swish.parsers import game_load, queries
+from swish.parsers import load_games as load_games_module
 from swish.parsers.builders import officials
 from swish.parsers.errors import ParserError
 from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
@@ -912,9 +915,193 @@ def test_a_game_with_no_rotation_gets_its_spells_from_the_play_by_play(home: Pat
     report = load(paths, now=LATER)
 
     assert (report.loaded, report.with_spells, report.full) == (1, 0, 0)
+    assert (report.kept_spells, report.without_spells) == (1, {})
     assert loads(paths, CELTICS_BUCKS)[-1][:2] == ("box_only", "rotation")
     assert rows(paths, spells) == [("nba_live", live, 1, None)]
     assert event_counts(paths, CELTICS_BUCKS)[0] == 562 and load_status(paths, CELTICS_BUCKS) == "full"
+
+
+def test_a_held_game_never_gets_the_spells_of_the_play_by_play_it_is_held_for(home: Path) -> None:
+    """Its substitutions give spells, and a later check holds the game. The events of its last full load
+    were built on other spells, which stay with them."""
+
+    def rename(whole: Any) -> None:
+        # B. Lopez's first rebound.
+        whole["game"]["actions"][6]["actionType"] = "drone"
+
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    first, _ = save_play_by_play(paths, clock, CELTICS_BUCKS)
+    newer = broken(PLAY_BY_PLAY, rename, CELTICS_BUCKS, LIVE)
+    load(paths)
+    kept = rows(paths, "SELECT * FROM core.player_spells ORDER BY ALL")
+
+    clock.advance(3600)
+    save_game_file(paths, clock, CELTICS_BUCKS, PLAY_BY_PLAY, newer, source=LIVE)
+    report = load(paths, now=LATER)
+
+    assert report.held == {
+        "box_score_test": {CELTICS_BUCKS.game_id: "The box score test fails: event_counts."}
+    }
+    assert (report.kept_spells, report.with_spells, report.spells_from_play_by_play) == (1, 0, 0)
+    assert report.rows["core.player_spells"] == 0
+    assert rows(paths, "SELECT * FROM core.player_spells ORDER BY ALL") == kept
+    assert rows(paths, "SELECT DISTINCT source_file_id FROM core.events") == [(first,)]
+
+    # A game that was never loaded in full has the spells its newest load gives.
+    other = database(home / "other")
+    save_game(other, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    save_game_file(other, clock, CELTICS_BUCKS, PLAY_BY_PLAY, newer, source=LIVE)
+    held = load(other)
+    assert (held.kept_spells, held.with_spells, held.spells_from_play_by_play, held.full) == (0, 1, 1, 0)
+
+
+def test_a_full_game_that_loses_its_rotation_keeps_its_spells(home: Path) -> None:
+    def rename(whole: Any) -> None:
+        whole["game"]["actions"][3]["actionType"] = "drone"
+
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    save_play_by_play(paths, clock, SPURS_ROCKETS)
+    assert load(paths).full == 1
+    kept = rows(paths, "SELECT * FROM core.player_spells ORDER BY ALL")
+    assert {row[-4] for row in kept} == {"nba_stats"}
+
+    # The NBA takes the rotation back, and the newer play-by-play can't give the spells either.
+    clock.advance(3600)
+    list_gap(paths, SPURS_ROCKETS, ROTATION, "unavailable")
+    save_game_file(
+        paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, broken(PLAY_BY_PLAY, rename, source=LIVE), source=LIVE
+    )
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.full, report.kept_spells) == (1, 0, 1)
+    assert rows(paths, "SELECT * FROM core.player_spells ORDER BY ALL") == kept
+    assert load_status(paths, SPURS_ROCKETS) == "full"
+    # Its box score is this load's.
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_games") == [(LATER,)]
+
+
+# An error nobody expected stops one game and no other.
+
+
+def three_games(home: Path) -> Paths:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_KNICKS, (TRADITIONAL, SUMMARY))
+    save_game(paths, clock, SPURS_ROCKETS, (TRADITIONAL, SUMMARY))
+    save_game(paths, clock, WIZARDS_WOLVES, (TRADITIONAL,))
+    return paths
+
+
+def test_a_player_on_both_teams_holds_the_game_and_no_other(home: Path) -> None:
+    paths, clock = three_games(home), FakeClock(FETCHED + timedelta(hours=1))
+
+    def twice(whole: Any) -> None:
+        box = whole["boxScoreTraditional"]
+        box["homeTeam"]["players"][-1]["personId"] = box["awayTeam"]["players"][-1]["personId"]
+        both.append(box["awayTeam"]["players"][-1]["personId"])
+
+    both: list[int] = []
+    save_game_file(paths, clock, CELTICS_KNICKS, TRADITIONAL, broken(TRADITIONAL, twice, CELTICS_KNICKS))
+
+    report = load(paths)
+
+    why = f"The traditional box score doesn't add up: player {both[0]} is on both teams."
+    assert (report.failed, report.broke) == ({CELTICS_KNICKS.game_id: why}, {})
+    assert report.loaded == 2 and report.officials > 0
+
+
+@pytest.mark.parametrize("where", ["assemble", "write"])
+def test_an_error_nobody_expected_leaves_one_game_for_the_next_run(
+    home: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    paths = three_games(home)
+    assemble = game_load.assemble
+
+    def breaks(game: game_load.KnownGame, *rest: Any) -> game_load.GameLoad:
+        load = assemble(game, *rest)
+        if game.game_id == SPURS_ROCKETS.game_id:
+            if where == "assemble":
+                raise LookupError("a hole in the parser")
+            # The same player twice, which the table's key doesn't allow.
+            load.player_games.append(load.player_games[0])
+        return load
+
+    monkeypatch.setattr(game_load, "assemble", breaks)
+    report = load(paths)
+
+    [(game_id, why)] = report.broke.items()
+    assert game_id == SPURS_ROCKETS.game_id
+    assert why.startswith("LookupError: a hole" if where == "assemble" else "ConstraintException: ")
+    assert (report.loaded, report.attempted) == (2, 3)
+    assert report.officials == rows(paths, "SELECT count(*) FROM ref.officials")[0][0] > 0
+    # Nothing of it is written, and its files wait.
+    assert loads(paths, SPURS_ROCKETS) == [] and sum(counts(paths, SPURS_ROCKETS).values()) == 0
+    assert {status for status, *_ in statuses(paths).values()} == {"parsed", "pending"}
+
+    monkeypatch.undo()
+    again = load(paths, now=LATER)
+
+    assert (again.loaded, again.broke) == (1, {})
+    assert counts(paths, SPURS_ROCKETS)["player_games"] > 0
+
+
+def test_a_run_the_database_ends_still_makes_the_officials_of_the_games_it_loaded(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = three_games(home)
+    insert = load_games_module._insert
+
+    def full(db: duckdb.DuckDBPyConnection, statement: str, lines: list[tuple[Any, ...]]) -> None:
+        if statement == queries.INSERT_PLAYER_GAMES and lines[0][0] == SPURS_ROCKETS.game_id:
+            raise duckdb.IOException("No space left on device")
+        insert(db, statement, lines)
+
+    monkeypatch.setattr(load_games_module, "_insert", full)
+    with pytest.raises(duckdb.IOException, match="No space left"):
+        load(paths)
+
+    # The games before it are loaded, and their officials are in the table.
+    missing = (
+        "SELECT count(*) FROM core.game_officials WHERE official_id NOT IN "
+        "(SELECT official_id FROM ref.officials)"
+    )
+    assert counts(paths, CELTICS_KNICKS)["game_officials"] > 0 and rows(paths, missing) == [(0,)]
+
+
+def test_a_run_makes_the_officials_an_earlier_one_was_cut_short_of(home: Path) -> None:
+    paths = three_games(home)
+    made = load(paths).officials
+    rows(paths, "DELETE FROM ref.officials RETURNING official_id")
+
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.officials) == (0, made)
+    assert rows(paths, "SELECT count(*) FROM ref.officials") == [(made,)]
+
+
+def test_a_file_that_breaks_its_reader_is_marked_failed_and_the_copy_before_it_is_used(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, (TRADITIONAL, SUMMARY))
+    clock.advance(3600)
+    newer = save_game_file(paths, clock, SPURS_ROCKETS, SUMMARY, game_file(SPURS_ROCKETS, SUMMARY) + b"\n")
+    kind = ("nba_stats", SUMMARY)
+    read = load_games_module._READERS[kind]
+
+    def breaks(content: bytes) -> Any:
+        if content.endswith(b"\n"):
+            raise RecursionError("too deep")
+        return read(content)
+
+    monkeypatch.setitem(load_games_module._READERS, kind, breaks)
+    report = load(paths)
+
+    assert report.loaded == 1 and report.officials > 0
+    assert statuses(paths)[newer][0] == "failed"
+    [failure] = report.failures
+    assert failure.endswith("The file couldn't be read: RecursionError: too deep")
 
 
 def test_the_later_fixes_put_on_a_game_are_logged(home: Path) -> None:

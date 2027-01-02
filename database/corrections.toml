@@ -97,6 +97,13 @@ check = "alternation"
 action = 464
 why = "Both play-by-plays charge Diabaté two turnovers a second apart, a jump ball violation and then a lost ball, with no Detroit action between them. The box score counts both."
 
+[[correction]]
+game = "0022600389"
+kind = "waive"
+check = "alternation"
+action = 299
+why = "Cleveland has the ball after Detroit's basket with 3:04 left in the second. At 2:46 Cleveland fouls and Detroit shoots two free throws. Neither play-by-play has a Cleveland action in between, and the box score's turnovers equal the feed's."
+
 # --- An action the NBA left in after a replay took the call back.
 
 [[correction]]
@@ -153,15 +160,6 @@ actions = 7
 why = "The box score doesn't give Houston the team rebound moved above."
 
 # --- An action the feed wrote wrongly.
-
-[[correction]]
-game = "0022401150"  # 2025-04-08, NOP at BKN
-kind = "set"
-action = 588
-says = "K. Brooks Jr. Free Throw 1 of 3 (13 PTS)"
-field = "sub_type"
-to = "1_of_2"
-why = "The foul gives two free throws and the next one is 2 of 2. The feed numbers the first 1 of 3."
 
 [[correction]]
 game = "0022600045"  # 2026-11-20, IND at CLE

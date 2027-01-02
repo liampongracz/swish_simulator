@@ -9,8 +9,9 @@ from typing import Any
 from swish.archive import Archive, Pull, Reply, Saved, sync
 from swish.common import Environment
 from swish.db import load_seeds, migrate, transaction, visit
-from swish.parsers.load_schedule import SeasonLoad, game_rows, load_schedules
-from swish.parsers.sources.schedule import Schedule, ScheduledGame
+from swish.parsers import load_schedule, seeds, worklist
+from swish.parsers.load_schedule import ScheduleReport, SeasonLoad, game_rows, load_schedules
+from swish.parsers.sources.schedule import FILES, Schedule, ScheduledGame
 from swish.parsers.worklist import ListedFile
 from tests.helpers import FakeClock, repo_paths
 from tests.parsers.helpers import (
@@ -155,10 +156,80 @@ def test_a_newer_schedule_brings_the_games_up_to_date_and_an_older_one_never_tak
     clock.time = FETCHED.replace(hour=12)
     late = save_2026(paths, clock, with_score("0022600256", 1, 2))
     report = load_schedules(paths, 1, later)
-    assert [load.file_id for load in report.loads] == [late]
+    assert (report.loads, report.superseded, report.failures) == ([], 1, [])
     assert rows(paths, f"{game} WHERE game_id = '0022600256'")[0][:3] == ("final", 118, 109)
     assert rows(paths, "SELECT DISTINCT source_file_id FROM core.games") == [(second,)]
-    assert statuses(paths)[first][0] == statuses(paths)[late][0] == "parsed"
+    assert statuses(paths)[first][0] == "parsed"
+    assert statuses(paths)[late] == ("skipped", "schedule", 1, f"A newer schedule is loaded: file {second}.")
+
+
+def switched(game_id: str) -> bytes:
+    """The saved 2026-27 schedule with one game's home and away teams the other way round."""
+
+    def switch(whole: Any) -> None:
+        for day in whole["leagueSchedule"]["gameDates"]:
+            for game in day["games"]:
+                if game["gameId"] == game_id:
+                    game["homeTeam"], game["awayTeam"] = game["awayTeam"], game["homeTeam"]
+
+    return changed(raw(SCHEDULE_2026), switch)
+
+
+def test_an_older_schedule_that_turns_up_late_brings_back_no_game_and_moves_no_team(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_2026(paths, clock, without("0022600268"))
+    load_schedules(paths, 1, NOW)
+    tables = ("SELECT * FROM core.games ORDER BY ALL", "SELECT * FROM core.team_games ORDER BY ALL")
+    before = [rows(paths, table) for table in tables]
+
+    # It lists a game since called off, and has the teams of another the wrong way round.
+    clock.time = FETCHED.replace(hour=12)
+    save_2026(paths, clock, switched("0022600256"))
+    report = load_schedules(paths, 1, NOW)
+
+    assert (report.loads, report.superseded) == ([], 1)
+    assert [rows(paths, table) for table in tables] == before
+
+
+def test_a_late_schedule_is_passed_over_when_the_newest_one_cant_be_read(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    loaded = save_2026(paths, clock, without("0022600268"))
+    load_schedules(paths, 1, NOW)
+    clock.time = FETCHED.replace(hour=12)
+    late = save_2026(paths, clock)
+    clock.time = FETCHED.replace(hour=23, minute=50)
+    bad = save_2026(paths, clock, b'{"leagueSchedule": {}}')
+
+    report = load_schedules(paths, 1, NOW)
+
+    assert (report.loads, report.superseded, len(report.failures)) == ([], 1, 1)
+    assert [statuses(paths)[file_id][0] for file_id in (loaded, late, bad)] == ["parsed", "skipped", "failed"]
+    assert rows(paths, "SELECT count(*) FROM core.games") == [(68,)]
+
+
+def test_a_games_teams_are_never_taken_from_an_older_schedule_than_the_game(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_2026(paths, clock)
+    load_schedules(paths, 1, NOW)
+    # As when another run has put a newer schedule's game in since this one looked.
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            "UPDATE core.games SET schedule_known_at = schedule_known_at + INTERVAL 2 DAY "
+            "WHERE game_id = '0022600256'"
+        )
+    teams = "SELECT team_id, opponent_team_id, is_home FROM core.team_games WHERE game_id = '0022600256'"
+    before = rows(paths, f"{teams} ORDER BY team_id")
+    clock.advance(86400)
+    save_2026(paths, clock, switched("0022600256"))
+    with visit(paths) as db:
+        names, known = seeds.team_names(db), seeds.venues(db)
+        due = [file for file in worklist.listed(db, FILES) if file.status == worklist.PENDING]
+
+    report, record = ScheduleReport(), worklist.Record(paths)
+    load_schedule._load_season(paths, record, "2026-27", due, None, names, known, 1, NOW, report)
+
+    assert [load.games for load in report.loads] == [69]
+    assert rows(paths, f"{teams} ORDER BY team_id") == before
 
 
 def test_of_several_waiting_schedules_of_a_season_only_the_newest_is_loaded(home: Path) -> None:

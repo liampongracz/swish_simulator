@@ -4,8 +4,8 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items are pulls, games, names, credits, lanes, morning_chain, game_files, runs, model, drift,
-backups and disk.
+The items are pulls, games, names, coaches, credits, lanes, morning_chain, game_files, runs, model,
+drift, backups and disk.
 
 The runs item is yesterday's run queue: the scored runs made, missed and failed, the news runs, and
 the longest a run waited to start. The model item is the week's fits: the version that last passed
@@ -19,7 +19,8 @@ too few results to judge, the item is ok and says how many there are.
 The games item is the parsers' side of the morning: the games loaded, the games held, and the files a
 parser hasn't read or couldn't read. A held game is spoken of on the morning it is first held, and
 stays on the held list after that. The names item counts the names that wait for a match, and speaks
-when there are more than the last summary had.
+when there are more than the last summary had. The coaches item sets the head coach the NBA's newest
+rosters name against the list kept by hand, and speaks until the list is right.
 
 The game_files item is the collectors' audit of the season's game files so far. A check on one file
 can't see a play-by-play that ends on another score than the box score, a rotation whose stints don't
@@ -50,6 +51,7 @@ from swish.collectors.sources import games, nba, odds, schedule
 from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files, write_whole
 from swish.db import LONG_WAIT_SECONDS, read_snapshot, transaction, visit, visit_log
 from swish.features import read_registry, refit_day
+from swish.parsers import coaches
 from swish.parsers import standing as parsers
 from swish.scheduler import backup, lanes, queries, queue, refit, run_log
 
@@ -280,6 +282,29 @@ def waiting_names(runtime: Runtime, day: date, now: datetime) -> Item:
         f"{_many(waiting, 'name')} {'waits' if waiting == 1 else 'wait'} for a match to a player "
         f"({_by_parser(found.names_waiting)}). `swish parse names` lists them, and a line in "
         "database/seeds/ref.player_names.csv matches one.",
+    )
+
+
+def head_coaches(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The teams whose head coach on the NBA's newest roster isn't the one ref.coach_spells has."""
+    if not runtime.paths.database_file.exists():
+        return Item("coaches", "ok", {})
+    with _reading(runtime) as copy:
+        found = coaches.check(copy.db, runtime.paths)
+    value = {"teams": found.teams, "differ": [asdict(one) for one in found.differ]}
+    if not found.differ:
+        return Item("coaches", "ok", value)
+    said = ", ".join(
+        f"{one.team} has {one.named or 'nobody'} and the list {one.listed or 'nobody'}"
+        for one in found.differ
+    )
+    return Item(
+        "coaches",
+        "warn",
+        value,
+        f"The NBA's rosters name another head coach than the list: {said}. "
+        "database/seeds/ref.coach_spells.csv needs the day the old one's time ended and a row for the "
+        "new one.",
     )
 
 
@@ -719,6 +744,7 @@ ITEMS = (
     pulls,
     game_loads,
     waiting_names,
+    head_coaches,
     odds_credits,
     lane_health,
     morning_chain,
@@ -735,6 +761,7 @@ ITEMS = (
 _ITEM_NAMES = {
     "game_loads": "games",
     "waiting_names": "names",
+    "head_coaches": "coaches",
     "odds_credits": "credits",
     "lane_health": "lanes",
     "run_queue": "runs",

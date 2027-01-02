@@ -162,6 +162,8 @@ On the real archive, in dev on the laptop, with 143,996 files on the work lists:
   report, a referee page, a lineups file or an odds response goes to the phone at once, since it is
   wanted today. A game file, a schedule or a reference file waits for the morning message. The alert
   closes when a later version of the parser reads the file, or a day after the file was fetched.
+  *Changed 2027-01-02:* a copy of the transaction log goes to the phone at once as well. The react lane
+  reads its afternoon copy for the 5:00 PM run.
 - **Two new items in the health summary**, `games` and `names`, from `standing`:
 
 | Item | Says | Speaks when |
@@ -170,7 +172,9 @@ On the real archive, in dev on the laptop, with 143,996 files on the work lists:
 | `names` | The names on injury reports and prop odds with no player, by source | More names wait than the last summary had |
 
 A held game is spoken of on the morning it is first held. After that it is on the held list, which
-`swish parse held` shows, and the summary only counts it.
+`swish parse held` shows, and the summary only counts it. *Changed 2027-01-02:* a game that was loaded in
+full since it was last held counts as held for the first time, so a second pull that is worse than the
+first is spoken of.
 
 ## The first load in live
 
