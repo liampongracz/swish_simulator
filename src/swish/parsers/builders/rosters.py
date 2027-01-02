@@ -21,8 +21,8 @@ what the table says of any moment is what could be known then:
 - A record that shows a player on a team he has no spell with starts one, and ends the spell he had
   with another team.
 - A list or a pull that doesn't show a player ends his spell with that team. An injury report names
-  only the injured, so it never ends one. It also never puts a player back on the team of his last
-  spell, since a report can lag a move.
+  only the injured, so it never ends one. It also never puts a player back on the team he last left,
+  or on one he left in the week before, since a report can lag a move.
 - A 10-day contract ends when its ten days are up, at the midnight after the tenth day. That is known
   from the signing, so the row is written with its end. A record that shows him still there afterwards
   starts another spell.
@@ -72,6 +72,9 @@ TEN_DAYS = 10
 CONTRACTS_END = (6, 30)
 # A player claimed off waivers this long after his last spell ended keeps the contract he had.
 CLAIMED_WITHIN = timedelta(days=7)
+# An injury report can name a player under a team this long after he left it, where he has been on another
+# since. Under the team he last left, it can at any time.
+REPORT_LAG = timedelta(days=7)
 # Why a morning roster lacked a player who then played. The log dates his arrival that day, so it
 # showed the next morning. Or it dates it up to this many days after the game. Or the roster had him
 # and took him off. Or nothing named him with the team before that day.
@@ -180,8 +183,9 @@ class _Timeline:
         self.open: dict[int, _Open] = {}
         self.on_team: dict[int, set[int]] = defaultdict(set)
         self.ended: list[Spell] = []
-        # Each player's last ended spell, and his last ended spell with each team.
+        # Each player's last ended spell, his last on a team he isn't on now, and his last with each team.
         self.last: dict[int, Spell] = {}
+        self.last_left: dict[int, Spell] = {}
         self.last_with: dict[tuple[int, int], Spell] = {}
         # The 10-day contracts still running, by the moment each runs out.
         self.running_out: list[tuple[datetime, int, int]] = []
@@ -212,6 +216,9 @@ class _Timeline:
             known_from=record,
             seen_at=at,
         )
+        last = self.last.get(player_id)
+        if last is not None and last.team_id != team_id:
+            self.last_left[player_id] = last
         self.open[player_id] = spell
         self.on_team[team_id].add(player_id)
         self._contract(spell, contract, day)
@@ -308,14 +315,24 @@ class _Timeline:
         if spell is not None and spell.team_id == named.team_id:
             spell.seen_at = at
             return
-        last = self.last.get(player_id)
-        if last is not None and last.team_id == named.team_id:
-            # A report can lag a move, so it never puts a player back on the team he last left.
+        if self._has_just_left(player_id, named.team_id, at):
             return
         day = at.astimezone(EASTERN).date()
         if spell is not None:
             self._end(player_id, day - _DAY, at, INJURY_REPORT)
         self._start(player_id, named.team_id, day, at, INJURY_REPORT, None)
+
+    def _has_just_left(self, player_id: int, team_id: int, at: datetime) -> bool:
+        """Whether a report that names a player under a team he isn't on may only lag a move: he last left
+        that team, or left it lately. A contract that ends and is followed by another with the same team
+        isn't leaving it."""
+        last = self.last_left.get(player_id) if player_id in self.open else self.last.get(player_id)
+        if last is not None and last.team_id == team_id:
+            return True
+        before = self.last_with.get((player_id, team_id))
+        return (
+            before is not None and before.end_known_at is not None and at - before.end_known_at <= REPORT_LAG
+        )
 
     def listed(self, team: TeamList) -> None:
         """A box score or a roster pull shows who is on a team, and so who isn't."""

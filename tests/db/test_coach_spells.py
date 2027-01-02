@@ -38,7 +38,6 @@ def test_every_team_has_one_coach_now_and_one_at_the_first_game(home: Path) -> N
     for team, rows in by_team.items():
         assert [to_date for _, _, to_date, _ in rows].count(None) == 1, team
         assert rows[-1][2] is None, team
-        assert not rows[-1][3], f"{team}: the coach in charge now is not interim in the list"
         assert rows[0][1] <= FIRST_GAME, team
 
 

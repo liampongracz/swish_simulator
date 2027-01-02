@@ -1339,6 +1339,18 @@ ROSTER_PULL_LISTS = """
     GROUP BY team_id, known_at
 """
 
+# Each team's newest roster that was fetched live, with the coach whose spell has no end. The roster
+# is a file below the data folder.
+HEAD_COACHES_TO_CHECK = """
+    SELECT team.abbreviation, file.path, spell.coach
+    FROM (SELECT team_id, arg_max(source_file_id, known_at) AS file_id
+          FROM ref.roster_pulls GROUP BY team_id) AS pull
+    JOIN ops.source_files AS file USING (file_id)
+    JOIN ref.teams AS team USING (team_id)
+    LEFT JOIN ref.coach_spells AS spell ON spell.team_id = pull.team_id AND spell.to_date IS NULL
+    ORDER BY team.abbreviation
+"""
+
 # The first injury report of each Eastern day that names a player under a team.
 INJURY_REPORT_SIGHTINGS = """
     SELECT team_id, player_id, min(report_at)

@@ -110,7 +110,10 @@ log's numbers give.
    afterwards starts another spell.
 4. **An injury report never puts a player back on the team of his last spell.** A report can lag a
    move, and a traded player named under his old team would otherwise bounce between the two. The log,
-   a list or a pull brings a player back.
+   a list or a pull brings a player back. Changed 2027-01-02: it is the last team he left that counts,
+   and any team he left in the week before. The last spell can be with the team he is on now, when his
+   contract became known the morning after his first game, and a player traded on twice in a day has
+   left two teams.
 5. **The offseason rule.** A contract that runs out is in no log, and the archive has no preseason
    games. Built from the log alone, the 30 teams have 24 to 40 players each today, since nothing ends
    the spell of a free agent who left. A team's first list of a season does, but it is known only 20

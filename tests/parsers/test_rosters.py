@@ -499,6 +499,41 @@ def test_an_injury_report_never_puts_a_player_back_on_the_team_of_his_last_spell
     assert roster(found, LAKERS, stale) == {SMITH}
 
 
+def test_a_late_report_is_passed_over_after_the_contract_is_known_too() -> None:
+    log = Log()
+    log.add(SIGNING, date(2025, 7, 10), JAZZ, SMITH, STANDARD)
+    log.add(TRADE, date(2026, 2, 5), LAKERS, SMITH, sent_by=JAZZ)
+    # He is on his new team's list that night, and the log names his contract the next morning. That ends
+    # one spell with the Lakers and starts another.
+    game = box_score(LAKERS, date(2026, 2, 5), SMITH)
+    for stale in (eastern(date(2026, 2, 6), 13, 30), eastern(date(2026, 3, 20), 13, 30)):
+        found = spells(log.moves, [game], [Named(JAZZ, SMITH, stale)])
+
+        assert [(spell.team_id, spell.contract_type) for spell in of(found, SMITH)] == [
+            (JAZZ, STANDARD),
+            (LAKERS, None),
+            (LAKERS, STANDARD),
+        ]
+        assert roster(found, LAKERS, stale) == {SMITH}
+
+
+def test_a_late_report_is_passed_over_for_every_team_a_player_left_in_the_week_before() -> None:
+    log = Log()
+    log.add(SIGNING, date(2025, 7, 10), JAZZ, SMITH, STANDARD)
+    log.add(TRADE, date(2026, 2, 5), GRIZZLIES, SMITH, sent_by=JAZZ)
+    log.add(TRADE, date(2026, 2, 5), LAKERS, SMITH, sent_by=GRIZZLIES)
+    stale = eastern(date(2026, 2, 6), 13, 30)
+
+    for team in (JAZZ, GRIZZLIES):
+        found = spells(log.moves, [], [Named(team, SMITH, stale)])
+        assert roster(found, LAKERS, stale) == {SMITH} and roster(found, team, stale) == set()
+
+    # Weeks on, Utah is a team he can have gone back to, and Memphis is still the one he last left.
+    later = eastern(date(2026, 3, 20), 13, 30)
+    assert roster(spells(log.moves, [], [Named(JAZZ, SMITH, later)]), JAZZ, later) == {SMITH}
+    assert roster(spells(log.moves, [], [Named(GRIZZLIES, SMITH, later)]), LAKERS, later) == {SMITH}
+
+
 def test_an_injury_report_never_ends_a_spell() -> None:
     log = Log()
     log.add(SIGNING, date(2025, 7, 10), LAKERS, SMITH, STANDARD)

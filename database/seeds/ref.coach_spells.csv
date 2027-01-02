@@ -59,7 +59,8 @@ team_id,team,coach,from_date,to_date,is_interim,note,checked_on
 1610612758,SAC,Luke Walton,2019-04-14,2021-11-20,false,Fired on 21 November 2021. His last game was on 20 November.,2026-11-27
 1610612758,SAC,Alvin Gentry,2021-11-21,2022-04-11,true,Interim to the end of 2021-22.,2026-11-27
 1610612758,SAC,Mike Brown,2022-05-09,2024-12-26,false,Fired on 27 December 2024. His last game was on 26 December.,2026-11-27
-1610612758,SAC,Doug Christie,2024-12-27,,false,"Interim to the end of 2024-25, and given the job in May 2025.",2026-11-27
+1610612758,SAC,Doug Christie,2024-12-27,2026-12-02,false,"Interim to the end of 2024-25, and given the job in May 2025. Fired on 3 December 2026. His last game was on 2 December.",2027-01-02
+1610612758,SAC,Mike Woodson,2026-12-03,,true,Interim. His first game was on 6 December 2026.,2027-01-02
 1610612759,SAS,Gregg Popovich,1996-12-10,2024-11-01,false,Had a stroke on 2 November 2024 and did not coach again. He stepped down on 2 May 2025. His last game was on 31 October 2024.,2026-11-27
 1610612759,SAS,Mitch Johnson,2024-11-02,,false,"Acting coach for the rest of 2024-25, and given the job on 2 May 2025.",2026-11-27
 1610612761,TOR,Nick Nurse,2018-06-14,2023-04-21,false,Fired after the 2022-23 season.,2026-11-27
@@ -67,4 +68,5 @@ team_id,team,coach,from_date,to_date,is_interim,note,checked_on
 1610612762,UTA,Quin Snyder,2014-06-06,2022-06-05,false,Resigned after the 2022 playoffs.,2026-11-27
 1610612762,UTA,Will Hardy,2022-06-29,,false,,2026-11-27
 1610612764,WAS,Wes Unseld Jr.,2021-07-17,2024-01-24,false,"Moved to the front office on 25 January 2024, a game day. His last game was on 24 January.",2026-11-27
-1610612764,WAS,Brian Keefe,2024-01-25,,false,"Interim to the end of 2023-24, and given the job on 29 May 2024.",2026-11-27
+1610612764,WAS,Brian Keefe,2024-01-25,2026-11-28,false,"Interim to the end of 2023-24, and given the job on 29 May 2024. Fired on 28 November 2026, after that night's game.",2027-01-02
+1610612764,WAS,Adam Caporn,2026-11-29,,true,Interim. His first game was on 30 November 2026.,2027-01-02

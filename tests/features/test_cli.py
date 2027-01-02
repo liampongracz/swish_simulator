@@ -132,9 +132,9 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
-        # The two lines of the game of the 22nd, and of the hand-kept list of coaches the six spells
-        # that began after the 20th and the six that were running then and ended later.
-        "Took out what was learned after the cutoff: 15 rows.",
+        # The two lines of the game of the 22nd, and of the hand-kept list of coaches the eight spells
+        # that began after the 20th and the eight that were running then and ended later.
+        "Took out what was learned after the cutoff: 19 rows.",
         "  core.games                    1 emptied",
         "  core.team_games               2 emptied",
         "  core.player_games             nothing later",
@@ -149,7 +149,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.referee_assignments   nothing later",
         "  ref.rosters                   nothing later",
         "  model.overrides               nothing later",
-        "  ref.coach_spells              6 gone, 6 emptied",
+        "  ref.coach_spells              8 gone, 8 emptied",
         "  ref.player_seasons            nothing later",
         # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
         # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped

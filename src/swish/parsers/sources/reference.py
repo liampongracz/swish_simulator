@@ -285,6 +285,17 @@ def read_roster_list(content: bytes) -> tuple[int, list[int]]:
     return team_id, sorted(players)
 
 
+# The kinds of coach who are in charge of a team's games. An assistant or an associate head coach isn't.
+_IN_CHARGE = frozenset({"Head Coach", "Interim Head Coach"})
+
+
+def read_head_coaches(content: bytes) -> list[str]:
+    """The head coach one roster names, interim or not. A team between two coaches can have none, and the
+    NBA can name two while it changes them over."""
+    _, rows = _table(content, "Coaches", ("COACH_NAME", "COACH_TYPE"))
+    return sorted(str(row["COACH_NAME"]) for row in rows if row["COACH_TYPE"] in _IN_CHARGE)
+
+
 def read_player_details(content: bytes) -> PlayerFacts:
     """One player's details."""
     needed = (

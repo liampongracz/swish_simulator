@@ -152,6 +152,7 @@ design.
 | `cli.py` | The `swish parse` commands. |
 | `worklist.py` | Which archive files a parser still has to read, how it marks them, and how it reads one from the archive of record. |
 | `rebuild.py` | The full rebuild: which tables the parsers fill, emptying them and putting every file back on its list, and each table's rows and fingerprint before and after. |
+| `coaches.py` | The check on `ref.coach_spells`, the list of head coaches kept by hand: each team's newest live roster names its head coach, and the health summary speaks of a team where the two differ. |
 | `standing.py` | Where the parsers stand, for the scheduler: the files that wait or couldn't be read, the games held, the names waiting, and the small file of what couldn't be read lately that the watch job reads. |
 | `names.py` | Cleaning a name, matching a team's name or code to its NBA ID through `ref.team_names`, matching an official's name to his ID, and saying which player a printed name fits among those it could mean. |
 | `seeds.py` | The seed tables the parsers read: the teams with their names, and the arenas with theirs. |
