@@ -268,15 +268,18 @@ def read_roster(content: bytes) -> list[PlayerFacts]:
 
 
 def read_roster_list(content: bytes) -> tuple[int, list[int]]:
-    """The team one roster is of, and the players on it."""
-    _, rows = _table(content, "CommonTeamRoster", ("TeamID", "PLAYER_ID"))
+    """The team one roster is of, and the players on it. A roster with no players, as of a team between
+    seasons, says its team only in the request it answers."""
+    asked, rows = _table(content, "CommonTeamRoster", ("TeamID", "PLAYER_ID"))
     teams: set[int | None] = set()
     players: set[int] = set()
     for row in rows:
         teams.add(_whole(row["TeamID"]))
         players.add(_player_id(row, "PLAYER_ID", "CommonTeamRoster"))
+    if not players:
+        teams = {_whole(asked.get("TeamID"))}
     if len(teams) != 1 or None in teams:
-        raise ParserError(f"The roster names {len(teams)} teams, and should name one.")
+        raise ParserError(f"The roster names {len(teams - {None})} teams, and should name one.")
     [team_id] = teams
     assert team_id is not None
     return team_id, sorted(players)

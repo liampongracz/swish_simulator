@@ -16,8 +16,8 @@ two steps, so that the same files always give the same rows:
 
 **ref.roster_pulls** has a row for each player on each roster that was fetched live, with the fetch
 time, so the rosters builder can date a signing or a release by the first pull that shows it. A roster
-fetched long after the fact, such as a past season's, shows the team at the season's end and is left
-out.
+with no players, as the NBA gives between two seasons, leaves no row. A roster fetched long after the
+fact, such as a past season's, shows the team at the season's end and is left out.
 
 **ref.player_seasons** takes a season's totals only from a file fetched after that season ended, on or
 after July 1. Totals fetched during a season are skipped: the table holds completed seasons.
@@ -29,6 +29,7 @@ import json
 from collections.abc import Callable
 from dataclasses import astuple, dataclass, field, replace
 from datetime import date, datetime
+from functools import partial
 from itertools import batched
 from typing import Any
 
@@ -286,16 +287,20 @@ def _season_totals(run: _Run) -> dict[int, tuple[ListedFile, list[SeasonLine]]]:
         run.marks.extend(
             worklist.skipped(file, why) for file in files if file not in finished and run.is_due(file)
         )
-        newest = run.newest(finished, reference.read_season_totals, f"copy of the {season} totals")
-        if newest is None:
-            continue
-        file, (held, lines) = newest
-        if held != year:
-            run.marks = [mark for mark in run.marks if mark.file_id != file.file_id]
-            run.fail(file, f"The file is filed under {season} and holds the totals of {held}.")
-            continue
-        found[year] = (file, lines)
+        newest = run.newest(finished, partial(_totals_of, year, season), f"copy of the {season} totals")
+        # A file that isn't due is the one the season's rows already come from.
+        if newest is not None and run.is_due(newest[0]):
+            found[year] = newest
     return found
+
+
+def _totals_of(year: int, season: str, content: bytes) -> list[SeasonLine]:
+    """A season's lines. Raises ParserError for a file that holds another season's than it is filed under,
+    so that the copy before it is tried."""
+    held, lines = reference.read_season_totals(content)
+    if held != year:
+        raise ParserError(f"The file is filed under {season} and holds the totals of {held}.")
+    return lines
 
 
 def load_reference(paths: Paths, version: int, now: datetime) -> ReferenceReport:
@@ -352,7 +357,9 @@ def load_reference(paths: Paths, version: int, now: datetime) -> ReferenceReport
                 for file, team_id, players in run.pulls
                 for player_id in players
             ]
-            db.execute(queries.INSERT_ROSTER_PULLS, [list(column) for column in zip(*listed, strict=True)])
+            if listed:
+                columns = [list(column) for column in zip(*listed, strict=True)]
+                db.execute(queries.INSERT_ROSTER_PULLS, columns)
             report.roster_pulls, report.roster_pull_rows = len(run.pulls), len(listed)
         worklist.mark(db, run.marks, reference.PARSER, version, now)
 

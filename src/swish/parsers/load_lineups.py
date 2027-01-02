@@ -149,7 +149,8 @@ def _rows(
 
 def _has_five(team: TeamLineup) -> bool:
     """Whether the entry is a confirmed five. An active list is of the same type, with no starters."""
-    return team.lineup_type == CONFIRMED and sum(player.is_starter is True for player in team.players) == STARTERS
+    starters = sum(player.is_starter is True for player in team.players)
+    return team.lineup_type == CONFIRMED and starters == STARTERS
 
 
 def _read_day(

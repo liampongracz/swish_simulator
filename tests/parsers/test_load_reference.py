@@ -242,6 +242,20 @@ def test_a_roster_fetched_live_is_kept_with_its_fetch_time_and_one_fetched_long_
     assert rows(paths, "SELECT DISTINCT parser_version FROM ref.roster_pulls") == [(2,)]
 
 
+def test_a_roster_with_no_players_between_seasons_is_read_and_leaves_no_row(home: Path) -> None:
+    paths, clock = database(home), FakeClock(datetime(2027, 7, 1, 11, tzinfo=UTC))
+    index = save_file(paths, clock, INDEX)
+    empty = changed(raw(ROSTER), lambda whole: whole["resultSets"][0]["rowSet"].clear())
+    roster = save_file(paths, clock, ROSTER, empty)
+
+    report = load_reference(paths, 1, NOW)
+
+    assert (report.failures, report.roster_pulls, report.roster_pull_rows) == ([], 1, 0)
+    assert {mark[0] for mark in statuses(paths).values()} == {"parsed"} and len(statuses(paths)) == 2
+    assert {index, roster} == set(statuses(paths))
+    assert rows(paths, "SELECT count(*) FROM ref.roster_pulls") == [(0,)]
+
+
 def test_a_roster_that_names_two_teams_fails(home: Path) -> None:
     paths, clock = database(home), FakeClock(DECEMBER)
 
@@ -310,3 +324,24 @@ def test_only_a_season_that_was_over_when_its_totals_were_fetched_is_loaded(home
     assert report.seasons_loaded == [] and "holds the totals of 2025" in report.failures[0]
     assert statuses(paths)[misfiled][0] == "failed"
     assert rows(paths, "SELECT count(*) FROM ref.player_seasons WHERE season = 2026") == [(10,)]
+
+
+def test_when_the_newest_totals_hold_another_season_the_copy_before_them_is_loaded(home: Path) -> None:
+    paths, clock = database(home), FakeClock(datetime(2027, 7, 1, 11, tzinfo=UTC))
+    oldest = save_file(paths, clock, TOTALS)
+    clock.advance(86400)
+    good = save_file(paths, clock, TOTALS)
+    clock.advance(86400)
+    misfiled = save_file(
+        paths, clock, TOTALS, changed(raw(TOTALS), lambda whole: whole["parameters"].update(Season="2025-26"))
+    )
+
+    report = load_reference(paths, 1, clock.now())
+
+    assert (report.seasons_loaded, report.season_rows, len(report.failures)) == ([2026], 10, 1)
+    assert {file_id: mark[0] for file_id, mark in statuses(paths).items()} == {
+        oldest: "skipped",
+        good: "parsed",
+        misfiled: "failed",
+    }
+    assert rows(paths, "SELECT DISTINCT season, source_file_id FROM ref.player_seasons") == [(2026, good)]
