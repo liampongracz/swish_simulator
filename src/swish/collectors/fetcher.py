@@ -255,8 +255,8 @@ class Fetcher:
         self._stops_made: dict[str, datetime] = {}
 
     def stopped(self) -> dict[str, datetime]:
-        """The hosts this fetcher found stopped and hasn't asked since, and until when."""
-        return dict(self._stopped)
+        """The hosts this fetcher found stopped and that are still to be left alone, and until when."""
+        return {name: until for name, until in self._stopped.items() if self._is_stopped(name)}
 
     def stops_made(self) -> dict[str, datetime]:
         """The hosts that were stopped by this fetcher's own failed requests, and until when."""

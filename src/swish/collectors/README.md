@@ -163,7 +163,8 @@ and what little is filed overnight is in the 9:00 AM report.
   snapshot has one minute, and a page that gives no answer takes half a minute to fail. When an odds
   pull comes due while a run is still at the polls or the reports, such as after a night the laptop
   slept through, the run fetches it before it goes on with them. That includes the closing snapshots that
-  the run's own game-line call added to the plan.
+  the run's own game-line call added to the plan. One whose time goes by as well, during a slow call, is
+  missed and not paid for.
 - **A poll belongs to its minute.** Once the next poll is due, an earlier one that didn't happen is
   `missed`, and `swish collect plan` counts it. The page has been overwritten, so it can't be made up.
 - **An injury report can be fetched late.** The files stay on the NBA's server, so tomorrow's
@@ -238,7 +239,8 @@ by their group. A planned pull holds its books and markets, so a plan file says 
   odds pulls, so a day nobody meant to pay for is never bought.
 - **The reserve.** Every response says how many credits remain, and the last count is kept in
   `state/odds_credits.json`. While fewer remain than `reserve_credits`, the snapshots that aren't
-  labeled are held back. Labeled snapshots and props still go out.
+  labeled are held back, also when a run's own call took the credits below it. Labeled snapshots and
+  props still go out.
 - **Props need the game's ID** at The Odds API, which comes from a saved game-line response. The
   game-line call of a minute goes first and each game's prop call follows, a second apart. If the
   game-line call fails, the props of the games listed already don't wait for its next try. A game's props

@@ -685,6 +685,43 @@ def test_odds_that_come_due_while_a_run_is_at_the_reports_are_fetched_by_that_ru
     assert time.now() > START and report.left == ()
 
 
+def test_a_closing_snapshot_whose_minute_goes_by_during_a_slow_call_is_not_paid_for(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 6, 5))
+    morning(home, transport, time)
+    time.time = eastern(13, 18, 45)
+    run(home, transport, time)
+    # The run starts two minutes before the start. It takes the snapshot of three minutes before, and then
+    # the NBA's answer to an injury report comes only once the games have started.
+    slow_to_answer(transport, time, "injury_report", 125)
+    time.time = START - 2 * MINUTE
+    report = run(home, transport, time)
+    assert time.now() > START and transport.asked()[:2] == ["odds", "injury_report"]
+    assert odds_asked(transport) == ["odds"] and report.charged == 3
+    closing = [pull for pull in odds_pulls(home) if pull.slot_at == START - MINUTE]
+    assert len(closing) == 3 and not any(pull in closing for pull in report.due)
+    assert {report.after[pull.key].status for pull in closing} == {Status.MISSED}
+
+
+def test_a_run_whose_own_calls_take_the_credits_below_the_reserve_holds_back_what_comes_due_next(
+    home: Path, transport: SavedResponses
+) -> None:
+    time = FakeClock(eastern(13, 9))
+    morning(home, transport, time)
+    transport.odds.remaining = ODDS.reserve_credits + 4
+    run(home, transport, time)
+    # One more call fits. While the run is at the reports, the next snapshot without a label comes due,
+    # and then the one of the morning cutoff, which has a label.
+    slow_to_answer(transport, time, "injury_report", 16 * 60)
+    time.time = eastern(13, 9, 30)
+    report = run(home, transport, time)
+    assert report.credits is not None and report.credits.remaining < ODDS.reserve_credits
+    bought = [pull.slot_at for pull, outcome in report.ended if pull.source == odds.SOURCE and outcome.done]
+    assert bought == [eastern(13, 9, 30), eastern(13, 10)]
+    assert [pull.slot_at for pull in report.held] == [eastern(13, 9, 45)]
+
+
 def test_the_props_of_a_listed_game_dont_wait_for_a_game_line_call_that_fails(
     home: Path, transport: SavedResponses
 ) -> None:

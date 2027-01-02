@@ -432,7 +432,10 @@ def _fetch_rounds(
                 f"A file that was turned down is kept under {paths.archive_rejected} for a look, and is "
                 "fetched again by the next run."
             )
-        if keep_going and stopped:
+        # A stop that ended while the other hosts' files were fetched has left files untried all the same.
+        blocked = {outcome.job.request.host for outcome in outcomes if outcome.result is Result.STOPPED}
+        blocked |= set(stopped)
+        if keep_going and blocked:
             now = clock.now()
             saved = counts[Result.SAVED]
             still_blocked = 0 if saved else min(still_blocked + 1, len(_BLOCK_WAITS_SECONDS) - 1)
@@ -443,7 +446,7 @@ def _fetch_rounds(
             again += timedelta(seconds=_AFTER_BLOCK_SECONDS)
             minutes = round((now - began).total_seconds() / 60)
             typer.echo(
-                f"{' and '.join(sorted(stopped))} stopped answering at {_local(now)}, after "
+                f"{' and '.join(sorted(blocked))} stopped answering at {_local(now)}, after "
                 f"{_many(saved, 'file')} saved in {_many(minutes, 'minute')}. "
                 f"Asking again at {_local(again)}."
             )

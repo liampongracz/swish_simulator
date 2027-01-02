@@ -340,7 +340,10 @@ def test_a_fetcher_that_is_used_all_day_asks_a_host_again_once_its_stop_is_over(
 
     time.time = until - timedelta(seconds=1)
     assert fetch.run([once])[0].result is Result.STOPPED
+    assert set(fetch.stopped()) == {"stats.nba.com"}
     time.time = until
+    # A stop that is over isn't told of any more, though nothing has asked the host since.
+    assert fetch.stopped() == {}
     transport.for_game["playbyplayv3", GAME] = b"{}"
     assert fetch.run([once])[0].result is Result.SAVED and fetch.stopped() == {}
 

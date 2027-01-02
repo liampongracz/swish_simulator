@@ -413,6 +413,26 @@ def test_a_run_that_keeps_going_waits_out_a_stop_another_program_made(
     assert "28 files: 28 saved" in output and files(home) == 1 + 32
 
 
+def test_a_run_that_keeps_going_fetches_what_a_stop_left_though_it_ended_during_the_round(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    get = transport.get
+
+    def slow(request: Request, timeout_seconds: float) -> Answer:
+        # The last file of the other host takes longer than the hour of the stop.
+        if request.host == "cdn.nba.com" and len(transport.asked("cdn.nba.com")) == 3:
+            slow_clock.advance(3700)
+        return get(request, timeout_seconds)
+
+    monkeypatch.setattr(transport, "get", slow)
+    output = run("games", "--from", "2026-11-12", "--keep-going")
+    assert "stats.nba.com stopped answering at " in output and " not tried.\n" in output
+    assert files(home) == 1 + 32
+
+
 def test_ctrl_c_while_game_files_are_fetched_keeps_what_was_saved_and_lets_the_mac_sleep(
     home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
