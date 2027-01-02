@@ -76,6 +76,12 @@ class ListedFile:
     waits: bool = False
 
     @property
+    def was_read(self) -> bool:
+        """Whether a parser has read the file before, so that the tables may have its rows. When it can't
+        be read again, those rows are still good."""
+        return self.status == PARSED or (self.status == PENDING and self.parser is not None)
+
+    @property
     def order(self) -> tuple[datetime, int]:
         """Sorts files oldest first."""
         return (self.fetched_at, self.file_id)
@@ -140,6 +146,23 @@ def listed(
     values = [value for kind in files for value in kind]
     rows = db.execute(queries.listed_files(len(files)), [waits_since(now), *values]).fetchall()
     return sorted((ListedFile(*row) for row in rows), key=lambda file: file.order)
+
+
+def still_due(
+    db: duckdb.DuckDBPyConnection, file_ids: Iterable[int], parser: str, version: int, now: datetime
+) -> set[int]:
+    """Which of these files the parser still has to read. The morning's run and the react lane's can read
+    the same files at once, each outside the database, so a loader asks this in the transaction that
+    writes: a file that is no longer due was read by the other run, and its rows are that run's."""
+    found: set[int] = set()
+    for some in batched(file_ids, BATCH_ROWS):
+        standing = db.execute(queries.FILES_NOW, [waits_since(now), list(some)]).fetchall()
+        found |= {
+            file_id
+            for file_id, status, waits, read_by, read_version in standing
+            if is_due(status, waits, read_by, read_version, parser, version)
+        }
+    return found
 
 
 def due(

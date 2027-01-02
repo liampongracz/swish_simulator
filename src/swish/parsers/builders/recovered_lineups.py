@@ -12,9 +12,10 @@ dated 20 minutes before the tip, which is about when a team confirms its five an
 backfilled copy of the file is given. A pre-tip run of a past game then knows who started and who
 was inactive, as a live one does.
 
-A team's rows are written again when its box score is loaded again, and taken out when the box score
-is, or when the file's own confirmed five for the team turns up. The rows carry the box score's
-source, which is how they are told from the file's.
+A team's rows are written again when its box score is loaded again, when the schedule moves the tip, and
+when the parser's version is raised. They are taken out when the box score is, or when the file's own
+confirmed five for the team turns up. The rows carry the box score's source, which is how they are told
+from the file's.
 """
 
 from dataclasses import dataclass
@@ -42,7 +43,9 @@ def build(paths: Paths, version: int, now: datetime) -> Recovered:
     with visit(paths) as db, transaction(db):
         due = {
             (game_id, team_id)
-            for game_id, team_id in db.execute(queries.RECOVERED_LINEUPS_DUE, [SOURCE]).fetchall()
+            for game_id, team_id in db.execute(
+                queries.RECOVERED_LINEUPS_DUE, [SOURCE, version, CONFIRMED_BEFORE_TIP]
+            ).fetchall()
         }
         games, teams = [game_id for game_id, _ in sorted(due)], [team_id for _, team_id in sorted(due)]
         db.execute(queries.DELETE_RECOVERED_LINEUPS, [SOURCE, games, teams])

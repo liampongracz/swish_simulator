@@ -7,7 +7,10 @@ from typing import Any
 
 import pytest
 
+from swish.archive import ArchiveError
 from swish.common import EASTERN, Paths
+from swish.parsers import load_transactions as load_transactions_module
+from swish.parsers import worklist
 from swish.parsers.load_transactions import known_at, load_transactions
 from swish.parsers.sources.transactions import SOURCE
 from tests.helpers import FakeClock
@@ -218,6 +221,93 @@ def test_an_older_copy_that_turns_up_late_starts_the_run_again_from_the_first_co
     assert (report.files, report.from_the_start) == (2, True)
     [(_, _, _, _, _, known, _, _, _, file_id, _), _] = rows(paths, MOVE, "Trade 2026019")
     assert (known, file_id) == (earlier, older)
+
+
+def gone_from_the_archive(monkeypatch: pytest.MonkeyPatch, *file_ids: int) -> None:
+    """Have the archive give every copy of the log but these."""
+    content = worklist.Record.content
+
+    def reading(self: worklist.Record, file: worklist.ListedFile) -> bytes:
+        if file.file_id in file_ids:
+            raise ArchiveError("The file can't be opened.")
+        return content(self, file)
+
+    monkeypatch.setattr(worklist.Record, "content", reading)
+
+
+def test_starting_again_with_no_copy_that_can_be_read_leaves_the_rows_as_they_are(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = [save_copy(paths, MORNING), save_copy(paths, AFTERNOON)]
+    load_transactions(paths, 1, NOW)
+    before, marks = rows(paths, ALL), statuses(paths)
+
+    with monkeypatch.context() as broken:
+        gone_from_the_archive(broken, *copies)
+        report = load_transactions(paths, 2, LATER)
+
+    assert (report.files, report.from_the_start, report.kept, report.moves) == (0, True, True, 31)
+    assert len(report.failures) == 2
+    # The copies were read before, so they aren't given up on, and the next run tries them again.
+    assert (rows(paths, ALL), statuses(paths)) == (before, marks)
+    assert load_transactions(paths, 2, LATER).files == 2
+
+
+def test_starting_again_without_a_copy_read_before_never_moves_when_a_move_was_known(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = save_copy(paths, MORNING, changed(raw(LOG), before_the_trade))
+    afternoon = save_copy(paths, AFTERNOON)
+    newest = save_copy(paths, datetime(2026, 12, 4, 21, tzinfo=UTC))
+    load_transactions(paths, 1, NOW)
+    before = rows(paths, ALL)
+    assert rows(paths, MOVE, "Trade 2026019")[0][5] == AFTERNOON
+    bad = save_copy(paths, datetime(2026, 12, 3, 12, tzinfo=UTC), b"<html>Access Denied</html>")
+    late = save_copy(paths, datetime(2026, 12, 3, 13, tzinfo=UTC), changed(raw(LOG), before_the_trade))
+
+    # The late copies start the run again, and the copy that first showed the trade can't be read.
+    with monkeypatch.context() as broken:
+        gone_from_the_archive(broken, afternoon)
+        report = load_transactions(paths, 1, LATER)
+
+    assert (report.kept, report.moves, report.added, report.changed) == (True, 31, 0, 0)
+    assert rows(paths, ALL) == before
+    found = {file_id: mark[0] for file_id, mark in statuses(paths).items()}
+    assert found == {
+        first: "parsed",
+        afternoon: "parsed",
+        newest: "parsed",
+        bad: "failed",
+        late: "pending",
+    }
+
+    report = load_transactions(paths, 1, LATER)
+    assert (report.files, report.kept) == (4, False)
+    assert rows(paths, ALL) == before
+    assert statuses(paths)[late][0] == "parsed"
+
+
+def test_a_copy_another_run_reads_meanwhile_is_not_written_over(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_copy(paths, MORNING, changed(raw(LOG), before_the_trade))
+    read, left = load_transactions_module.read_log, [True]
+
+    def reading(content: bytes) -> Any:
+        if left:
+            left.pop()
+            # The react lane reads the morning's copy and the afternoon's, which shows the trade.
+            save_copy(paths, AFTERNOON)
+            load_transactions(paths, 1, NOW)
+        return read(content)
+
+    monkeypatch.setattr(load_transactions_module, "read_log", reading)
+    report = load_transactions(paths, 1, LATER)
+
+    assert (report.files, report.moves, report.added) == (0, 31, 0)
+    assert rows(paths, MOVE, "Trade 2026019")[0][5] == AFTERNOON
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM ref.transactions") == [(NOW,)]
+    assert {mark[0] for mark in statuses(paths).values()} == {"parsed"}
 
 
 def test_a_copy_that_cant_be_read_fails_and_the_rest_are_loaded(paths: Paths) -> None:

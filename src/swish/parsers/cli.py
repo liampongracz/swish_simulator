@@ -746,6 +746,14 @@ def transactions_command(context: typer.Context) -> None:
     if not report.files and not report.failures:
         typer.echo("No copy of the transaction log is waiting to be read.")
         return
+    if report.kept:
+        typer.echo(
+            "ref.transactions stays as it was. The run had to start again from the first copy, and a copy it "
+            "needs can't be read now. The next run tries again."
+        )
+        _failures(report.failures)
+        report_run(message="a copy of the log read before can't be read now", partial=True)
+        raise typer.Exit(1)
     start = ", starting again from the first" if report.from_the_start else ""
     typer.echo(f"Read {_many(report.files, 'copy', 'copies')} of the log{start}.")
     typer.echo(

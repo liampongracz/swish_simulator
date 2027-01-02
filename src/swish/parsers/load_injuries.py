@@ -20,7 +20,8 @@ last is loaded and the other is skipped.
 
 Reading a PDF takes about a fifth of a second, far longer than writing its rows, so a long work list
 is read by several processes at once. The files are written a batch at a time, each batch in one
-transaction with the marks on its files.
+transaction with the marks on its files. The morning's run and the react lane's can read at once, so the
+transaction first leaves out what the other has read in the meantime.
 """
 
 import time
@@ -218,6 +219,9 @@ class _Batch:
     # reader joined across a page break.
     winners: dict[datetime, tuple[ListedFile, Resolved, int]] = field(default_factory=dict)
     marks: dict[int, Mark] = field(default_factory=dict)
+    # The copies that gave way to one of this batch, by file ID, each with its report's time. An earlier
+    # run or batch may have loaded them.
+    replaced: dict[int, datetime] = field(default_factory=dict)
 
 
 def _take(
@@ -252,12 +256,55 @@ def _take(
     if holder is not None and holder.file_id != file.file_id:
         why = f"A newer copy of this report is loaded: file {file.file_id}."
         batch.marks[holder.file_id] = worklist.skipped(holder, why)
+        batch.replaced[holder.file_id] = read.report.report_at
         report.older_copies += 1
     holders[read.report.report_at] = file
     batch.winners[read.report.report_at] = (file, found, read.report.rows_joined)
 
 
+def _leave_out_what_was_read(
+    db: duckdb.DuckDBPyConnection, batch: _Batch, version: int, now: datetime, report: InjuriesReport
+) -> None:
+    """Take out of a batch what another run has read since this one listed its files: a file that run
+    has marked, and a report it has loaded from a copy fetched later than this batch's."""
+    files = {*batch.marks, *(file.file_id for file, _, _ in batch.winners.values())}
+    due = worklist.still_due(db, files, PARSER, version, now)
+    held = {
+        report_at: (fetched_at, file_id)
+        for report_at, file_id, fetched_at in db.execute(
+            queries.INJURY_REPORTS_HELD, [list(batch.winners)]
+        ).fetchall()
+    }
+    for report_at, (file, _, _) in list(batch.winners.items()):
+        if file.file_id not in due:
+            del batch.winners[report_at]
+        elif report_at in held and held[report_at] > file.order:
+            del batch.winners[report_at]
+            why = f"A newer copy of this report is loaded: file {held[report_at][1]}."
+            batch.marks[file.file_id] = worklist.skipped(file, why)
+            report.older_copies += 1
+    batch.marks = {
+        file_id: mark
+        for file_id, mark in batch.marks.items()
+        # A copy loaded before this run isn't due, and is marked when one of this batch replaces it.
+        if file_id in due or batch.replaced.get(file_id) in batch.winners
+    }
+
+
 def _write(paths: Paths, batch: _Batch, version: int, now: datetime, report: InjuriesReport) -> None:
+    with visit(paths) as db, transaction(db):
+        _leave_out_what_was_read(db, batch, version, now, report)
+        rows = _rows_and_marks(batch, report)
+        if batch.winners:
+            db.execute(queries.DELETE_INJURY_REPORTS, [list(batch.winners)])
+        if rows:
+            columns = [list(column) for column in zip(*rows, strict=True)]
+            db.execute(queries.INSERT_INJURY_REPORTS, columns)
+        worklist.mark(db, batch.marks.values(), PARSER, version, now)
+
+
+def _rows_and_marks(batch: _Batch, report: InjuriesReport) -> list[tuple[Any, ...]]:
+    """The rows of a batch's reports, with a mark put on the file of each and its counts added up."""
     rows: list[tuple[Any, ...]] = []
     for file, found, rows_joined in batch.winners.values():
         note = _left_out_note(found.left_out)
@@ -274,13 +321,7 @@ def _write(paths: Paths, batch: _Batch, version: int, now: datetime, report: Inj
         report.rows_joined += rows_joined
         report.left_out.update(found.left_out)
         report.uncategorized.update(found.uncategorized)
-    with visit(paths) as db, transaction(db):
-        if batch.winners:
-            db.execute(queries.DELETE_INJURY_REPORTS, [list(batch.winners)])
-        if rows:
-            columns = [list(column) for column in zip(*rows, strict=True)]
-            db.execute(queries.INSERT_INJURY_REPORTS, columns)
-        worklist.mark(db, batch.marks.values(), PARSER, version, now)
+    return rows
 
 
 def known_from(db: duckdb.DuckDBPyConnection) -> Known:

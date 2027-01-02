@@ -7,12 +7,14 @@ from typing import Any
 
 import pytest
 
+from swish.archive import ArchiveError
 from swish.common import Paths
 from swish.db import visit
 from swish.parsers.builders import actual_lineups, recovered_lineups
 from swish.parsers.builders.recovered_lineups import Recovered
 from swish.parsers.errors import ParserError
 from swish.parsers.load_lineups import LineupsReport, load_lineups
+from swish.parsers.worklist import ListedFile, Record
 from tests.helpers import FakeClock
 from tests.parsers.helpers import (
     LINEUPS_ACTIVE_LIST,
@@ -356,6 +358,105 @@ def test_a_backfilled_copy_fills_only_what_the_days_own_copies_missed(paths: Pat
     )
 
 
+@pytest.mark.parametrize("starters", [0, 4])
+def test_a_backfilled_copy_with_no_confirmed_five_leaves_the_team_to_the_box_score(
+    paths: Paths, starters: int
+) -> None:
+    schedule_day(paths)
+
+    def fewer(whole: Any) -> None:
+        [game] = [game for game in whole["games"] if game["gameId"] == PISTONS_MAGIC]
+        starting = [one for one in game["awayTeam"]["players"] if one["position"]]
+        for one in starting[starters:]:
+            one["position"] = ""
+
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    save_copy(paths, LINEUPS_LATE, changed(lineups_copy(LINEUPS_LATE), fewer), at=at, is_backfill=True)
+    [(listed,)] = rows(paths, "SELECT count(*) FROM pregame.lineups")
+    for player_id in (1, 2, 3):
+        player_game(paths, PISTONS_MAGIC, PISTONS, player_id, True, "played", LATER)
+
+    report = load(paths)
+
+    assert listed == 0
+    assert report.versions == {"confirmed": 5} and report.recovered == Recovered(1, 3)
+    before = GAMES[PISTONS_MAGIC][2] - timedelta(minutes=20)
+    assert versions(paths, PISTONS) == [("confirmed", before, 3, 3, 3, 0)]
+    assert load(paths).recovered == Recovered(0, 0)
+
+
+def unreadable(monkeypatch: pytest.MonkeyPatch, *file_ids: int) -> None:
+    """Have the archive give every copy but these."""
+    content = Record.content
+
+    def reading(self: Record, file: ListedFile) -> bytes:
+        if file.file_id in file_ids:
+            raise ArchiveError("The file can't be opened.")
+        return content(self, file)
+
+    monkeypatch.setattr(Record, "content", reading)
+
+
+EVERYTHING = "SELECT * FROM pregame.lineups ORDER BY ALL"
+
+
+def test_a_day_whose_copies_cant_be_read_again_keeps_its_rows(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedule_day(paths)
+    copies = save_day(paths)
+    load(paths)
+    before, marks = rows(paths, EVERYTHING), statuses(paths)
+
+    with monkeypatch.context() as broken:
+        unreadable(broken, *copies)
+        report = load(paths, version=2)
+
+    assert (report.copies, report.rows, len(report.failures)) == (0, 0, 5)
+    assert (rows(paths, EVERYTHING), statuses(paths)) == (before, marks)
+    # They are still to read by the new version, and the next run does.
+    assert load(paths, version=2).copies == 5
+    assert rows(paths, "SELECT DISTINCT parser_version FROM pregame.lineups") == [(2,)]
+
+
+def test_a_copy_that_cant_be_read_again_keeps_the_versions_it_showed_first(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedule_day(paths)
+    first, *_, last = [save_copy(paths, stamp) for stamp in LINEUPS_COPIES[:-1]]
+    load(paths)
+    of_first = f"SELECT * FROM pregame.lineups WHERE source_file_id = {first} ORDER BY ALL"
+    before, kinds = rows(paths, of_first), [one[:2] for one in versions(paths, PISTONS)]
+    assert before
+    new = save_copy(paths, LINEUPS_COPIES[-1])
+
+    with monkeypatch.context() as broken:
+        unreadable(broken, first)
+        report = load(paths)
+
+    assert len(report.failures) == 1
+    assert rows(paths, of_first) == before
+    assert {statuses(paths)[file_id][0] for file_id in (first, last, new)} == {"parsed"}
+    # Each version is still known from the copy that showed it first.
+    assert set(kinds) <= {one[:2] for one in versions(paths, PISTONS)}
+
+
+def test_an_older_backfilled_copy_that_cant_be_read_again_gives_way_to_a_newer_one(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedule_day(paths)
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    older = save_copy(paths, LINEUPS_LATE, at=at, is_backfill=True)
+    load(paths)
+    newer = save_copy(paths, LINEUPS_LATE, at=at + timedelta(days=1), is_backfill=True)
+
+    unreadable(monkeypatch, older)
+    load(paths)
+
+    # Both date a team's five 20 minutes before the tip.
+    assert rows(paths, "SELECT DISTINCT source_file_id FROM pregame.lineups") == [(newer,)]
+
+
 def test_a_backfilled_copy_of_a_game_with_no_tip_time_is_left(paths: Paths) -> None:
     schedule(paths, PISTONS_MAGIC, PISTONS, MAGIC, None)
     save_copy(paths, LINEUPS_LATE, at=datetime(2026, 12, 1, 9, 0, tzinfo=UTC), is_backfill=True)
@@ -471,13 +572,13 @@ def test_the_file_and_the_box_score_sit_side_by_side(paths: Paths) -> None:
     save_day(paths)
     player_game(paths, PISTONS_MAGIC, PISTONS, 1630198, True, "played", LATER)
     load(paths)
-    # Loading the day again leaves the actual lineup alone.
+    # Loading the day again leaves the actual lineup in place, by the new version of the parser.
     load(paths, version=2)
     assert rows(
         paths,
         "SELECT lineup_type, parser_version, count(*) FROM pregame.lineups WHERE player_id = 1630198 "
         "GROUP BY ALL ORDER BY 1",
-    ) == [("actual", 1, 1), ("confirmed", 2, 2), ("expected", 2, 1)]
+    ) == [("actual", 2, 1), ("confirmed", 2, 2), ("expected", 2, 1)]
 
 
 # The confirmed lineup recovered from the box score.
@@ -572,6 +673,50 @@ def test_a_recovered_lineup_follows_the_box_score(paths: Paths) -> None:
 
     assert built == Recovered(1, 1)
     assert rows(paths, "SELECT game_id, player_id FROM pregame.lineups") == [(PISTONS_MAGIC, 2)]
+
+
+def moved(paths: Paths, game_id: str, tip_at: datetime | None) -> None:
+    rows(paths, "UPDATE core.games SET tip_at = ? WHERE game_id = ? RETURNING 1", tip_at, game_id)
+
+
+def test_raising_the_version_writes_the_lineups_from_the_box_score_again(paths: Paths) -> None:
+    schedule_day(paths)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    load(paths)
+
+    report = load(paths, version=2)
+
+    assert (report.built, report.recovered) == (actual_lineups.Built(1, 1), Recovered(1, 1))
+    assert rows(paths, "SELECT DISTINCT parser_version FROM pregame.lineups") == [(2,)]
+    report = load(paths, version=2)
+    assert (report.built, report.recovered) == (actual_lineups.Built(0, 0), Recovered(0, 0))
+
+
+def test_the_lineups_from_the_box_score_follow_the_games_tip(paths: Paths) -> None:
+    schedule_day(paths)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    player_game(paths, CELTICS_WIZARDS, CELTICS, 9, True, "played", LATER)
+    load(paths)
+    dated = "SELECT lineup_type, known_at FROM pregame.lineups WHERE game_id = ? ORDER BY 1"
+
+    tip = GAMES[PISTONS_MAGIC][2] + timedelta(minutes=30)
+    moved(paths, PISTONS_MAGIC, tip)
+    report = load(paths)
+    assert (report.built, report.recovered) == (actual_lineups.Built(1, 1), Recovered(1, 1))
+    assert [(kind, at.astimezone(UTC)) for kind, at in rows(paths, dated, PISTONS_MAGIC)] == [
+        ("actual", tip),
+        ("confirmed", tip - timedelta(minutes=20)),
+    ]
+
+    # With no tip time a game has no moment to date a recovered lineup by.
+    moved(paths, PISTONS_MAGIC, None)
+    report = load(paths)
+    assert (report.built, report.recovered) == (actual_lineups.Built(1, 1), Recovered(0, 0))
+    assert [(kind, at.astimezone(UTC)) for kind, at in rows(paths, dated, PISTONS_MAGIC)] == [
+        ("actual", datetime(2026, 11, 25, 5, 0, tzinfo=UTC))
+    ]
+    report = load(paths)
+    assert (report.built, report.recovered) == (actual_lineups.Built(0, 0), Recovered(0, 0))
 
 
 def test_a_game_with_no_tip_time_has_no_recovered_lineup(paths: Paths) -> None:

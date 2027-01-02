@@ -25,6 +25,14 @@ def listed_files(kinds: int) -> str:
     return _LISTED_FILES.format(kinds=", ".join(["(?, ?)"] * kinds))
 
 
+# Where some files stand now. The values are the earliest fetch time of a file that waits for the
+# schedule, then the files.
+FILES_NOW = f"""
+    SELECT file_id, parse_status, {_WAITS}, parser, parser_version
+    FROM ops.source_files
+    WHERE file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
 _MARK_FILES = """
     UPDATE ops.source_files AS file
     SET parse_status = done.status, parse_error = done.note, parser = done.parser,
@@ -223,6 +231,13 @@ _UPSERT_TEAM_GAMES = """
 def upsert_team_games(rows: int) -> str:
     return _UPSERT_TEAM_GAMES.format(rows=", ".join([_marks(8)] * rows))
 
+
+# The newest schedule each season's games come from: the file, and when it was fetched.
+NEWEST_SCHEDULES = """
+    SELECT season, arg_max(source_file_id, schedule_known_at), max(schedule_known_at)
+    FROM core.games
+    GROUP BY season
+"""
 
 SEASON_GAMES = "SELECT game_id, load_status, schedule_known_at FROM core.games WHERE season = ?"
 
@@ -727,17 +742,25 @@ INSERT_LINEUPS = _insert_lists(
     ),
 )
 
-# The games whose box score is loaded and whose actual lineup is missing or older than the box score.
+# The games whose box score is loaded and whose actual lineup is missing, older than the box score, by an
+# older version of the parser, or dated by another tip than the schedule has now. The parameter is the
+# version. A game with no tip time has its lineup dated at the end of its day, Eastern.
 ACTUAL_LINEUPS_DUE = """
     SELECT box.game_id
     FROM (SELECT game_id, max(loaded_at) AS loaded_at FROM core.player_games GROUP BY game_id) AS box
+    JOIN core.games AS game USING (game_id)
     LEFT JOIN (
-        SELECT game_id, max(loaded_at) AS loaded_at
+        SELECT game_id, max(loaded_at) AS loaded_at, min(parser_version) AS parser_version,
+               min(known_at) AS known_at
         FROM pregame.lineups
         WHERE lineup_type = 'actual'
         GROUP BY game_id
     ) AS actual USING (game_id)
-    WHERE actual.loaded_at IS NULL OR actual.loaded_at < box.loaded_at
+    WHERE actual.loaded_at IS NULL
+       OR actual.loaded_at < box.loaded_at
+       OR actual.parser_version < ?
+       OR actual.known_at <> coalesce(
+              game.tip_at, CAST(game.game_date + 1 AS TIMESTAMP) AT TIME ZONE 'America/New_York')
 """
 
 # Actual lineups of the given games, and of any game whose box score is no longer loaded.
@@ -760,19 +783,26 @@ BOX_SCORE_LINEUPS = """
 # whose own was never caught before the tip. They are the confirmed rows that aren't the file's, and
 # the first parameter of each statement here is the file's source.
 
-# The teams with one due: the game's box score is loaded and has a tip time, the file has no
-# confirmed five of the team's from before the tip, and the team's recovered lineup is missing or
-# older than the box score.
-RECOVERED_LINEUPS_DUE = """
-    WITH posted AS (
+# The teams whose confirmed five the file has from before the tip: one version with five starters.
+_POSTED_FIVES = """
         SELECT DISTINCT lineup.game_id, lineup.team_id
         FROM pregame.lineups AS lineup
         JOIN core.games AS game USING (game_id)
         WHERE lineup.lineup_type = 'confirmed' AND lineup.source = $1 AND lineup.is_starter
           AND lineup.known_at < game.tip_at
-    ),
+        GROUP BY lineup.game_id, lineup.team_id, lineup.known_at
+        HAVING count(*) = 5
+"""
+
+# The teams with one due: the game's box score is loaded and has a tip time, the file has no
+# confirmed five of the team's from before the tip, and the team's recovered lineup is missing, older
+# than the box score, by an older version of the parser ($2), or dated by another tip than the schedule
+# has now, which is $3 before the tip.
+RECOVERED_LINEUPS_DUE = f"""
+    WITH posted AS ({_POSTED_FIVES}),
     recovered AS (
-        SELECT game_id, team_id, max(loaded_at) AS loaded_at
+        SELECT game_id, team_id, max(loaded_at) AS loaded_at, min(parser_version) AS parser_version,
+               min(known_at) AS known_at
         FROM pregame.lineups
         WHERE lineup_type = 'confirmed' AND source <> $1
         GROUP BY ALL
@@ -789,14 +819,18 @@ RECOVERED_LINEUPS_DUE = """
     LEFT JOIN recovered USING (game_id, team_id)
     WHERE game.tip_at IS NOT NULL
       AND posted.game_id IS NULL
-      AND (recovered.loaded_at IS NULL OR recovered.loaded_at < box.loaded_at)
+      AND (recovered.loaded_at IS NULL
+           OR recovered.loaded_at < box.loaded_at
+           OR recovered.parser_version < $2
+           OR recovered.known_at <> game.tip_at - $3)
     ORDER BY box.game_id, box.team_id
 """
 
 # The recovered lineups that no longer stand: those of the teams given, as two lists of one length,
-# which are about to be written again; those of a game whose box score is no longer loaded; and those
-# of a team whose confirmed five the file has from before the tip after all.
-DELETE_RECOVERED_LINEUPS = """
+# which are about to be written again; those of a game whose box score is no longer loaded, or that has
+# no tip time any more; and those of a team whose confirmed five the file has from before the tip after
+# all.
+DELETE_RECOVERED_LINEUPS = f"""
     DELETE FROM pregame.lineups AS recovered
     WHERE recovered.lineup_type = 'confirmed' AND recovered.source <> $1
       AND (
@@ -804,22 +838,20 @@ DELETE_RECOVERED_LINEUPS = """
             SELECT (unnest(CAST($2 AS VARCHAR[])), unnest(CAST($3 AS INTEGER[])))
         )
         OR recovered.game_id NOT IN (SELECT game_id FROM core.player_games)
+        OR recovered.game_id IN (SELECT game_id FROM core.games WHERE tip_at IS NULL)
         OR (recovered.game_id, recovered.team_id) IN (
-            SELECT (lineup.game_id, lineup.team_id)
-            FROM pregame.lineups AS lineup
-            JOIN core.games AS game USING (game_id)
-            WHERE lineup.lineup_type = 'confirmed' AND lineup.source = $1 AND lineup.is_starter
-              AND lineup.known_at < game.tip_at
+            SELECT (posted.game_id, posted.team_id) FROM ({_POSTED_FIVES}) AS posted
         )
       )
 """
 
-# The recovered lineups of the games given, whatever the team. The file's loader takes them out
-# before it writes a backfilled copy's rows, which are dated the same.
-DELETE_RECOVERED_LINEUPS_OF_GAMES = """
+# The confirmed lineups of the games given that are dated before the tip by rule: the recovered ones, and
+# those of a backfilled copy. The file's loader takes them out before it writes a backfilled copy's rows,
+# which are dated the same.
+DELETE_BACKFILLED_LINEUPS_OF_GAMES = """
     DELETE FROM pregame.lineups
-    WHERE lineup_type = 'confirmed' AND source <> $1
-      AND game_id IN (SELECT unnest(CAST($2 AS VARCHAR[])))
+    WHERE lineup_type = 'confirmed' AND is_backfill
+      AND game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
 """
 
 # Games with each kind of lineup, the confirmed ones the file's and then the recovered, and the
@@ -1121,6 +1153,14 @@ REASON_KEYWORDS = "SELECT keyword, reason_category FROM ref.reason_keywords ORDE
 
 # The file each loaded report's rows came from.
 INJURY_REPORT_FILES = "SELECT report_at, max(source_file_id) FROM pregame.injury_reports GROUP BY report_at"
+
+# The file each of some report times is loaded from, with when it was fetched.
+INJURY_REPORTS_HELD = """
+    SELECT held.report_at, held.file_id, file.fetched_at
+    FROM (SELECT report_at, max(source_file_id) AS file_id FROM pregame.injury_reports
+          WHERE report_at IN (SELECT unnest(CAST(? AS TIMESTAMPTZ[]))) GROUP BY report_at) AS held
+    JOIN ops.source_files AS file USING (file_id)
+"""
 
 DELETE_INJURY_REPORTS = """
     DELETE FROM pregame.injury_reports

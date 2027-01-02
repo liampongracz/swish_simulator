@@ -1,8 +1,9 @@
 """The schedule loader: writes each season's newest schedule file into core.games and core.team_games.
 
 For each season with a schedule file still to read, the newest is loaded and the older ones are
-skipped, since a newer schedule says everything an older one did. If the newest can't be read it is
-marked failed and the one before it is tried.
+skipped, since a newer schedule says everything an older one did. So is a file older than the schedule
+the season's games already come from, which would bring back a game that was since called off. If the
+newest can't be read it is marked failed and the one before it is tried.
 
 A game the schedule already gave is brought up to date, never from an older file than the row came
 from. A game the schedule no longer lists is removed while nothing has been loaded for it, as with a
@@ -62,6 +63,11 @@ class ScheduleReport:
     failures: list[str] = field(default_factory=list)
     superseded: int = 0
     context_rows: int = 0
+
+
+def _label(season: int) -> str:
+    """A season as the archive files it: 2026 is 2026-27."""
+    return f"{season}-{(season + 1) % 100:02d}"
 
 
 def _usual_homes(found: Schedule, venue_of: dict[str, int | None], known: Venues) -> dict[int, int]:
@@ -151,10 +157,14 @@ def _write(
     with visit(paths) as db, transaction(db):
         for rows in batched(games, BATCH_ROWS):
             db.execute(queries.upsert_games(len(rows)), [value for row in rows for value in row])
-        for rows in batched(_team_rows(found, file, version, now), BATCH_ROWS):
+        now_there = db.execute(queries.SEASON_GAMES, [found.season]).fetchall()
+        # A game from a newer schedule keeps its two teams as that one has them.
+        newer = {game_id for game_id, _, known_at in now_there if known_at > file.fetched_at}
+        of_teams = [row for row in _team_rows(found, file, version, now) if row[0] not in newer]
+        for rows in batched(of_teams, BATCH_ROWS):
             db.execute(queries.upsert_team_games(len(rows)), [value for row in rows for value in row])
         gone: list[str] = []
-        for game_id, load_status, known_at in db.execute(queries.SEASON_GAMES, [found.season]).fetchall():
+        for game_id, load_status, known_at in now_there:
             # A row from a newer schedule than this file is that schedule's to remove.
             if game_id in listed or known_at > file.fetched_at:
                 continue
@@ -174,6 +184,7 @@ def _load_season(
     record: Record,
     season: str,
     due: list[ListedFile],
+    newest: tuple[datetime, int] | None,
     names: TeamNames,
     known: Venues,
     version: int,
@@ -181,12 +192,17 @@ def _load_season(
     report: ScheduleReport,
 ) -> None:
     marks: list[Mark] = []
+    if newest is not None:
+        late = [file for file in due if file.order < newest]
+        due = due[len(late) :]
+        marks.extend(worklist.skipped(one, f"A newer schedule is loaded: file {newest[1]}.") for one in late)
+        report.superseded += len(late)
     # Newest first: the first one that can be read is loaded.
     for place, file in enumerate(reversed(due)):
         load = SeasonLoad(season=season, file_id=file.file_id)
         try:
             found = schedule.read_schedule(record.content(file), names)
-            if f"{found.season}-{(found.season + 1) % 100:02d}" != season:
+            if _label(found.season) != season:
                 raise ParserError(
                     f"The file is filed under {season} and holds the schedule of {found.season}."
                 )
@@ -205,7 +221,7 @@ def _load_season(
         report.loads.append(load)
         report.superseded += len(older)
         return
-    # None of the season's files could be read.
+    # None of the season's files could be read, or all are older than the schedule that is loaded.
     with visit(paths) as db, transaction(db):
         worklist.mark(db, marks, schedule.PARSER, version, now)
 
@@ -218,6 +234,10 @@ def load_schedules(paths: Paths, version: int, now: datetime) -> ScheduleReport:
         names = seeds.team_names(db)
         known = seeds.venues(db)
         due = [file for file in worklist.listed(db, schedule.FILES) if file.is_due(schedule.PARSER, version)]
+        newest = {
+            _label(season): (known_at, file_id)
+            for season, file_id, known_at in db.execute(queries.NEWEST_SCHEDULES).fetchall()
+        }
     report = ScheduleReport()
     by_season: dict[str, list[ListedFile]] = {}
     unfiled: list[Mark] = []
@@ -237,7 +257,9 @@ def load_schedules(paths: Paths, version: int, now: datetime) -> ScheduleReport:
         with visit(paths) as db, transaction(db):
             worklist.mark(db, unfiled, schedule.PARSER, version, now)
     for season in sorted(by_season):
-        _load_season(paths, record, season, by_season[season], names, known, version, now, report)
+        _load_season(
+            paths, record, season, by_season[season], newest.get(season), names, known, version, now, report
+        )
     if report.loads:
         report.context_rows = schedule_context.build(paths)
     return report

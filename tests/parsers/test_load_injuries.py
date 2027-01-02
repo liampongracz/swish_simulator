@@ -1,5 +1,6 @@
 """The injury report loader: each report's rows in pregame.injury_reports, tied to a game and a team."""
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -276,6 +277,69 @@ def test_of_two_copies_of_a_report_the_one_fetched_last_is_loaded(home: Path) ->
     assert (report.loaded, report.older_copies) == (0, 1)
     assert {row[6] for row in loaded(paths)} == {third}
     assert statuses(paths)[late][0] == "skipped"
+
+
+def meanwhile(monkeypatch: pytest.MonkeyPatch, do: Callable[[], Any]) -> None:
+    """Have something happen once, while the next run reads its first report outside the database."""
+    read, left = load_injuries.read_file, [do]
+
+    def reading(content: bytes) -> load_injuries.Read:
+        if left:
+            left.pop()()
+        return read(content)
+
+    monkeypatch.setattr(load_injuries, "read_file", reading)
+
+
+def test_a_report_another_run_loads_from_a_newer_copy_meanwhile_is_left_to_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    schedule_all(paths)
+    clock = FakeClock(FETCHED)
+    first = save_report(paths, clock)
+    clock.advance(60)
+    newer: list[int] = []
+
+    def react_lane() -> None:
+        newer.append(save_report(paths, clock))
+        load_injury_reports(paths, 1, NOW)
+
+    meanwhile(monkeypatch, react_lane)
+    report = load_injury_reports(paths, 1, NOW + timedelta(minutes=5))
+
+    assert (report.files, report.loaded, report.rows, report.games) == (1, 0, 0, set())
+    assert {row[6] for row in loaded(paths)} == set(newer) and len(loaded(paths)) == 16
+    assert {file_id: mark[0] for file_id, mark in statuses(paths).items()} == {
+        first: "skipped",
+        newer[0]: "parsed",
+    }
+
+
+def test_a_newer_copy_loaded_meanwhile_is_not_replaced_by_an_older_one_that_is_still_to_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    schedule_all(paths)
+    clock = FakeClock(FETCHED)
+    first = save_report(paths, clock)
+    load_injury_reports(paths, 1, NOW)
+    clock.advance(60)
+    newer: list[int] = []
+
+    def react_lane_before_the_deploy() -> None:
+        newer.append(save_report(paths, clock))
+        load_injury_reports(paths, 1, NOW)
+
+    # The first copy is read again, by a newer version of the parser than the other run has.
+    meanwhile(monkeypatch, react_lane_before_the_deploy)
+    report = load_injury_reports(paths, 2, NOW)
+
+    assert (report.loaded, report.older_copies) == (0, 1)
+    assert {row[6] for row in loaded(paths)} == set(newer) and len(loaded(paths)) == 16
+    why = f"A newer copy of this report is loaded: file {newer[0]}."
+    assert statuses(paths)[first] == ("skipped", "injury_reports", 2, why)
+    assert statuses(paths)[newer[0]] == ("parsed", "injury_reports", 1, None)
 
 
 def test_a_file_that_cant_be_read_is_marked_failed_and_the_others_are_loaded(home: Path) -> None:

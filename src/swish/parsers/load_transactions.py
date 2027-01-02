@@ -20,7 +20,13 @@ before. Otherwise it starts again from the first copy: on the first load, after 
 parser's version is raised, and when an older copy turns up late. The same copies always give the same
 rows.
 
-Everything is written in one transaction, with the marks on the files.
+A run that starts again needs every copy it has read before: without one, the moves it showed first would
+be known from a later copy. So when one of them can't be read now, the rows stay as they are, and the
+next run tries again.
+
+Everything is written in one transaction, with the marks on the files. The morning's run and the react
+lane's can read the copies at once. The one that writes last sees in that transaction that the other has
+read some, and works its rows out again.
 """
 
 from collections import Counter
@@ -33,7 +39,7 @@ from swish.db import transaction, visit
 from swish.parsers import queries, worklist
 from swish.parsers.errors import ParserError
 from swish.parsers.sources.transactions import FILES, PARSER, SOURCE, Move, read_log
-from swish.parsers.worklist import Mark, Record
+from swish.parsers.worklist import ListedFile, Mark, Record
 
 # A move with a date and no time of day counts as known from this hour of the next morning, Eastern.
 KNOWN_NEXT_MORNING = time(6)
@@ -70,6 +76,8 @@ class TransactionsReport:
     # Copies read, and whether the run started again from the first copy.
     files: int = 0
     from_the_start: bool = False
+    # Whether the run started again and couldn't read a copy it needs, so the rows stay as they were.
+    kept: bool = False
     # The moves in the table, and those of them the newest copy doesn't show.
     moves: int = 0
     withdrawn: int = 0
@@ -130,6 +138,23 @@ def _reworded(row: Stored, move: Move) -> Stored:
 def load_transactions(paths: Paths, version: int, now: datetime) -> TransactionsReport:
     """Read every copy of the log still to read. ``now`` is written on the rows as the time they were
     loaded."""
+    # Each time round, another run has read copies in the meantime. So it comes to an end.
+    while (report := _load(paths, version, now)) is None:
+        pass
+    return report
+
+
+def _read_state(files: list[ListedFile]) -> set[tuple[int, str, str | None, int | None]]:
+    """What has become of the copies a parser has been at, which the rows follow from."""
+    return {
+        (file.file_id, file.status, file.parser, file.parser_version)
+        for file in files
+        if file.status != worklist.PENDING
+    }
+
+
+def _load(paths: Paths, version: int, now: datetime) -> TransactionsReport | None:
+    """One try at a run. None, with nothing written, if another run has read copies since it began."""
     report = TransactionsReport()
     with visit(paths) as db:
         files = worklist.listed(db, FILES)
@@ -138,9 +163,7 @@ def load_transactions(paths: Paths, version: int, now: datetime) -> Transactions
         }
     due = [file for file in files if file.is_due(PARSER, version)]
     if not due:
-        report.moves = len(stored)
-        report.withdrawn = sum(row.withdrawn_at is not None for row in stored.values())
-        return report
+        return _with_counts(report, stored)
 
     good = [file for file in files if file.is_good(PARSER, version)]
     read_before = [file for file in good if not file.is_due(PARSER, version)]
@@ -156,8 +179,11 @@ def load_transactions(paths: Paths, version: int, now: datetime) -> Transactions
         try:
             log = read_log(record.content(file))
         except (ParserError, ArchiveError) as error:
-            marks.append(worklist.failed(file, error))
             report.failures.append(f"{file.path}: {error}")
+            if file.was_read:
+                report.kept = True
+            else:
+                marks.append(worklist.failed(file, error))
             continue
         if file.is_due(PARSER, version):
             marks.append(worklist.parsed(file))
@@ -177,19 +203,32 @@ def load_transactions(paths: Paths, version: int, now: datetime) -> Transactions
         report.without_player = log.without_player
         report.unknown_kinds, report.unknown_contracts = log.unknown_kinds, log.unknown_contracts
 
+    report.kept = report.kept or (report.from_the_start and not report.files and bool(stored))
+    if report.kept:
+        # The copies this run could read stay due. One that was never read and can't be is marked.
+        moves = stored
+        marks = [mark for mark in marks if mark.status == worklist.FAILED]
+        report.files = 0
     new = [row for key, row in moves.items() if key not in stored]
     changed = [row for key, row in moves.items() if key in stored and stored[key] != row]
-    to_write = list(moves.values()) if report.from_the_start else new + changed
+    replaces = report.from_the_start and not report.kept
+    to_write = list(moves.values()) if replaces else new + changed
     with visit(paths) as db, transaction(db):
-        if report.from_the_start:
+        if _read_state(worklist.listed(db, FILES)) != _read_state(files):
+            return None
+        if replaces:
             db.execute(queries.DELETE_TRANSACTIONS)
         if to_write:
             columns = [list(column) for column in zip(*(astuple(row) for row in to_write), strict=True)]
             db.execute(queries.UPSERT_TRANSACTIONS, [*columns, [now] * len(to_write)])
         worklist.mark(db, marks, PARSER, version, now)
 
-    report.moves = len(moves)
-    report.withdrawn = sum(row.withdrawn_at is not None for row in moves.values())
     report.added, report.changed = len(new), len(changed)
     report.added_live = sum(not row.is_backfill for row in new)
+    return _with_counts(report, moves)
+
+
+def _with_counts(report: TransactionsReport, moves: dict[tuple[str, int, int], Stored]) -> TransactionsReport:
+    report.moves = len(moves)
+    report.withdrawn = sum(row.withdrawn_at is not None for row in moves.values())
     return report
