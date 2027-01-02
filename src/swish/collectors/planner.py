@@ -270,7 +270,12 @@ def _counts_as_turned_down(pull: PlannedPull, attempt: Attempt) -> bool:
     answer it charged nothing for, such as an error page from a machine in front of it, says nothing about
     the snapshot. Such a try is a failure like any other: it is made again while there is time, and a
     snapshot that got nothing else was missed and is bought back.
+
+    A source that says it has no such file counts too, for a file that is asked for until it comes. A
+    poll and an injury report have set times for asking again.
     """
+    if attempt.absent:
+        return pull.expires_at is None and not pull.retry_at
     if attempt.result != Result.REJECTED:
         return False
     return pull.source != odds.SOURCE or bool(attempt.credits)
@@ -309,16 +314,15 @@ def _judge(
         return Standing(status, tried, last_error, finished_at=pull.expires_at)
 
     last = attempts[-1] if attempts else None
-    if last is not None and last.absent:
+    if last is not None and last.absent and last not in turned_down:
         if pull.retry_at:
             # Still not there at the last time set for asking: the source has nothing for it.
             if last.at >= pull.retry_at[-1]:
                 return Standing(Status.UNAVAILABLE, tried, last_error, finished_at=last.at)
             again = next(time for time in pull.retry_at if time > last.at)
             return Standing(Status.FAILED, tried, last_error, next_try_at=again)
-        if pull.expires_at is not None:
-            # A poll that found nothing. The next poll asks again, so this one waits out its time.
-            return Standing(Status.FAILED, tried, last_error)
+        # A poll that found nothing. The next poll asks again, so this one waits out its time.
+        return Standing(Status.FAILED, tried, last_error)
     if turned_down:
         # Given up once it is turned down again a day or more after the first time. The last try decides
         # it, not the clock, so a pull is never given up on without a try a day later.

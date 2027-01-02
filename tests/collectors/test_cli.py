@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -12,8 +13,8 @@ from typer.testing import CliRunner
 
 from swish.archive import companion_files, queries
 from swish.cli import app
-from swish.collectors import cli, gaps
-from swish.collectors.fetcher import Answer, NoAnswerError
+from swish.collectors import Host, cli, gaps, host
+from swish.collectors.fetcher import Answer, NoAnswerError, Request
 from swish.collectors.gaps import Gaps
 from swish.collectors.sources import schedule
 from swish.common import Environment, Runtime, SwishError
@@ -21,9 +22,12 @@ from swish.common.settings import load_settings
 from swish.db import visit
 from tests.collectors.helpers import (
     ODDS_HOST,
+    SETTINGS,
     WEEK_FILES,
     WEEK_GAMES,
+    Awake,
     SavedResponses,
+    a_deploy_holds,
     a_gap,
     blank_summary,
     clock,
@@ -368,6 +372,102 @@ def test_a_host_still_blocked_when_asked_again_gets_a_longer_wait(
     assert ", after 0 files saved in " in output
     assert output.count("The last try found it still blocked, so this wait is longer.") == 1
     assert "0 failed, 0 not tried." in output and files(home) == 1 + 32
+
+
+def test_only_the_run_that_keeps_going_asks_a_blocked_host_again_within_the_hour(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")] * 2
+    # What the live lanes are told at each of the run's long waits: how much longer to stay away.
+    told: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        if seconds > 60:
+            until = lane().ready_at()
+            assert until is not None
+            told.append((until - slow_clock.now()).total_seconds())
+        FakeClock.sleep(slow_clock, seconds)
+
+    def lane() -> Host:
+        return host(repo_paths(home), SETTINGS, "stats.nba.com", slow_clock)
+
+    monkeypatch.setattr(slow_clock, "sleep", sleep)
+    run("games", "--from", "2026-11-12", "--keep-going")
+    # The run waited ten minutes and then twenty. The others were to stay away for an hour each time.
+    assert told == [pytest.approx(3600, abs=5)] * 2
+    # And once the host let the run's files through, it was free again for everybody.
+    assert lane().state().stopped_until is None
+
+
+def test_a_run_that_keeps_going_waits_out_a_stop_another_program_made(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock
+) -> None:
+    run("schedule")
+    lane = host(repo_paths(home), SETTINGS, "stats.nba.com", slow_clock)
+    for _ in range(3):
+        lane.failed()
+    output = run("games", "--from", "2026-11-12", "--keep-going")
+    assert max(slow_clock.slept) == pytest.approx(3600 + 30, abs=15)
+    assert "28 files: 28 saved" in output and files(home) == 1 + 32
+
+
+def test_a_run_that_keeps_going_fetches_what_a_stop_left_though_it_ended_during_the_round(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    get = transport.get
+
+    def slow(request: Request, timeout_seconds: float) -> Answer:
+        # The last file of the other host takes longer than the hour of the stop.
+        if request.host == "cdn.nba.com" and len(transport.asked("cdn.nba.com")) == 3:
+            slow_clock.advance(3700)
+        return get(request, timeout_seconds)
+
+    monkeypatch.setattr(transport, "get", slow)
+    output = run("games", "--from", "2026-11-12", "--keep-going")
+    assert "stats.nba.com stopped answering at " in output and " not tried.\n" in output
+    assert files(home) == 1 + 32
+
+
+def test_ctrl_c_while_game_files_are_fetched_keeps_what_was_saved_and_lets_the_mac_sleep(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    awake = Awake()
+    monkeypatch.setattr(cli, "keep_awake", lambda: awake)
+    get = transport.get
+
+    def stopped(request: Request, timeout_seconds: float) -> Answer:
+        if files(home) == 1 + 5:
+            raise KeyboardInterrupt
+        return get(request, timeout_seconds)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(transport, "get", stopped)
+        output = run("games", "--from", "2026-11-12", "--keep-going", code=130)
+    assert "Stopped. What was fetched is saved. Run the same command again to carry on.\n" in output
+    assert awake.ended and manifest_rows(home) == 1 + 5
+    assert "32 files. 5 already saved, 27 to fetch." in run("games", "--from", "2026-11-12")
+
+
+def test_a_run_that_waits_out_a_block_makes_way_for_a_deploy(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    awake, began = Awake(), slow_clock.now()
+    monkeypatch.setattr(cli, "keep_awake", lambda: awake)
+    a_deploy_holds(monkeypatch, lambda: slow_clock.now() - began > timedelta(minutes=5))
+    output = run("games", "--from", "2026-11-12", "--keep-going", code=1)
+    assert "Asking again at " in output
+    assert "A deploy is waiting to move the live copy, so this run ended early. What was fetched is" in output
+    assert slow_clock.now() - began < timedelta(minutes=5, seconds=20)
+    assert awake.ended and manifest_rows(home) == files(home)
 
 
 def test_a_run_that_does_not_keep_going_ends_at_a_block_without_waiting(
@@ -810,12 +910,6 @@ def test_a_watch_keeps_the_mac_awake_and_lets_go_when_it_ends(
     run("daily")
     time.time = eastern(13, 18, 58)
 
-    class Awake:
-        ended = False
-
-        def terminate(self) -> None:
-            self.ended = True
-
     awake = Awake()
     monkeypatch.setattr(cli, "keep_awake", lambda: awake)
     output = run("timed", "--watch")
@@ -854,12 +948,28 @@ def test_a_watch_stopped_with_ctrl_c_says_what_is_still_to_come(
         time.advance(seconds)
 
     monkeypatch.setattr(time, "sleep", sleep)
-    output = run("timed", "--watch")
+    output = run("timed", "--watch", code=130)
     assert "Stopped.\n" in output and "The watch is over." not in output
     assert "  lineups file     149: 1 done, 36 unchanged, 112 to come\n" in output
     assert "pulls are still to come. Run this again to carry on." in output
     # What it fetched before it was stopped is in the pull log.
     assert " pulls in the pull log: " in run("load-logs")
+
+
+def test_a_watch_makes_way_for_a_deploy(
+    home: Path, friday: tuple[SavedResponses, FakeClock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, time = friday
+    run("daily")
+    awake = Awake()
+    monkeypatch.setattr(cli, "keep_awake", lambda: awake)
+    a_deploy_holds(monkeypatch, lambda: time.now() >= eastern(13, 7, 20))
+    output = run("timed", "--watch", code=1)
+    assert "A deploy is waiting to move the live copy, so this run ended early.\n" in output
+    assert "pulls are still to come. Run this again to carry on." in output
+    assert "The watch is over." not in output and awake.ended
+    # It was asleep until the next report at the time, and didn't sleep on.
+    assert time.now() - eastern(13, 7, 20) < timedelta(seconds=20)
 
 
 # Odds, which cost credits.
@@ -946,8 +1056,9 @@ def test_the_timed_command_fetches_odds_with_spend_and_counts_the_credits(
 
     output = run("timed", "--spend")
     assert "  2:00 PM  game odds 2:00 PM           saved, 3 credits\n" in output
-    assert "  game odds         41: 1 done, 40 to come\n" in output
-    assert "  player props       4: 4 to come\n" in output
+    # The books have listed both games now, so their closing snapshots are in the plan as well.
+    assert "  game odds         43: 1 done, 42 to come\n" in output
+    assert "  player props       6: 6 to come\n" in output
     assert (
         "Credits: 3 charged in this run. The Odds API says 19,997 remain, as of Nov 13, 2:00 PM.\n" in output
     )
@@ -966,14 +1077,14 @@ def test_the_timed_command_fetches_odds_with_spend_and_counts_the_credits(
         "The Odds API says 19,997 credits remain and 3 are used, as of Nov 13, 2:00 PM. That is above the "
         "reserve of 2,000.\n" in output
     )
-    assert "  game odds        41 calls, 123 credits planned, 3 charged: 1 done, 40 pending\n" in output
-    assert "  player props      4 calls, up to 68 credits planned, 0 charged: 4 pending\n" in output
+    assert "  game odds        43 calls, 129 credits planned, 3 charged: 1 done, 42 pending\n" in output
+    assert "  player props      6 calls, up to 102 credits planned, 0 charged: 6 pending\n" in output
     assert (
         "Game odds were charged 3 of the 3 credits planned for the calls whose time has come, which is the "
         "plan.\n" in output
     )
     output = run("plan")
-    assert "    game odds         41: 1 done, 1 pending, 39 to come\n" in output
+    assert "    game odds         43: 1 done, 1 pending, 41 to come\n" in output
     assert "  pending      game odds 2:15 PM\n" in output
 
 

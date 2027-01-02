@@ -120,6 +120,12 @@ def tables(content: bytes) -> dict[str, Rows]:
         ) from None
 
 
+def _parameter(content: bytes, name: str) -> str | None:
+    """One of the parameters a stats.nba.com answer says it was asked with."""
+    parameters = json.loads(content).get("parameters")
+    return parameters.get(name) if isinstance(parameters, dict) else None
+
+
 def players_in(endpoint: str, content: bytes) -> set[str]:
     """The NBA IDs of the players one saved file lists."""
     table, column = _TABLE[endpoint]
@@ -159,8 +165,13 @@ def check(endpoint: str, season: str | None = None, item: str | None = None, fin
                 return f"it is for the season that starts in {years[0]}, and {season} was asked for"
         if endpoint == DETAILS and [str(row[column]) for row in rows] != [str(item)]:
             return f"it is not the details of player {item}"
-        if endpoint == TOTALS and not {"GP", "MIN"} <= set(rows[0]):
-            return "its rows have no games or minutes"
+        if endpoint == TOTALS:
+            if not {"GP", "MIN"} <= set(rows[0]):
+                return "its rows have no games or minutes"
+            # Its rows don't say which season they are of. The answer repeats the one it was asked for.
+            asked_for = _parameter(content, "Season")
+            if asked_for != season:
+                return f"it is for {asked_for or 'a season it does not name'}, and {season} was asked for"
         fewest = _FEWEST_IN_A_PAST_SEASON if endpoint == TOTALS and finished else _FEWEST.get(endpoint, 1)
         if len(rows) < fewest:
             return f"it lists {len(rows):,} players, and a whole file has {fewest:,} or more"

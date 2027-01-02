@@ -25,7 +25,7 @@ it.
 import fcntl
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -185,24 +185,27 @@ def run(
             paths, today, schedules, rules, now, write=write, timed=timed, odds_rules=odds_rules
         )
 
-    with _only_one(paths) as free:
+    # A dry run only looks, so it never keeps the run that fetches from starting.
+    with nullcontext(True) if dry_run else _only_one(paths) as free:
         if not free:
             return TimedReport(today=today, plan=planned(write=False), busy=True)
         plan = planned(write=not dry_run)
         result = TimedReport(today=today, plan=plan, credits=odds.read_credits(paths))
         before = planner.standings(paths, plan, rules, now)
 
-        short = (
-            odds_rules is not None
-            and result.credits is not None
-            and result.credits.remaining < odds_rules.reserve_credits
-        )
+        def credits_short() -> bool:
+            """Whether fewer credits remain than the reserve, by The Odds API's last word."""
+            last = odds.read_credits(paths)
+            return odds_rules is not None and last is not None and last.remaining < odds_rules.reserve_credits
+
+        short = credits_short()
         due: list[PlannedPull] = []
         unpaid: list[PlannedPull] = []
         held: list[PlannedPull] = []
         # The odds pulls that come due later today. One that does while this run is still at the polls
         # and the reports is fetched by this run: the next one may start too late for it.
         coming: list[PlannedPull] = []
+
         for pull in plan.pulls:
             if not pull.timed:
                 continue
@@ -215,9 +218,9 @@ def run(
                     held.append(pull)
                 else:
                     due.append(pull)
-            elif is_odds and odds_rules is not None and pull.due_at > now and (pull.labeled or not short):
+            elif is_odds and odds_rules is not None and pull.due_at > now:
                 coming.append(pull)
-        result.due, result.unpaid, result.held = tuple(_in_order(due)), tuple(unpaid), tuple(held)
+        result.due, result.unpaid = tuple(_in_order(due)), tuple(unpaid)
         season = schedule.season_of(today, schedules)
         playing = [game for each in schedules for game in each.games if game.day == today]
 
@@ -252,6 +255,30 @@ def run(
             owner[pull.pull_id] = pull
             return planner.job_for(paths, pull, event_id)
 
+        def plan_again() -> None:
+            """Add what the game lines just saved bring to the plan: a game's closing snapshots, once the
+            books list it or move its start. They may come due before the next run."""
+            nonlocal plan
+            known = {pull.key for pull in plan.pulls}
+            plan = result.plan = planned(write=True)
+            coming.extend(pull for pull in plan.pulls if pull.key not in known and pull.source == odds.SOURCE)
+
+        def came_due() -> list[PlannedPull]:
+            """The odds pulls that came due since this run last looked, taken out of ``coming``.
+
+            One whose time went by as well, during a slow call, was missed: credits spent on it now would
+            buy the prices of a game that has started. And the run's own calls may have taken the credits
+            below the reserve, which holds back the pulls without a label.
+            """
+            at = clock.now()
+            found = [pull for pull in coming if pull.due_at <= at]
+            coming[:] = [pull for pull in coming if pull.due_at > at]
+            found = [pull for pull in found if pull.expires_at is None or at < pull.expires_at]
+            if credits_short():
+                held.extend(pull for pull in found if not pull.labeled)
+                found = [pull for pull in found if pull.labeled]
+            return _in_order(found)
+
         def fetch_odds(pulls: list[PlannedPull]) -> None:
             """The game lines, and behind them each game's props. A game-line call that fails is tried
             again after its waits, and the props of the games that are listed already don't wait for it."""
@@ -264,18 +291,21 @@ def run(
             jobs += [job(pull, listed[pull.game_id].event_id) for pull in props if pull.game_id in listed]
             if jobs:
                 fetcher.run(jobs, ended)
+            if has_lines:
+                plan_again()
             if not new:
                 return
             if has_lines:
                 # The response just saved may be the first to list a game.
                 listed = odds.listings(paths, season, today, playing)
-            answered = odds.last_listed_at(paths, season, today) is not None
+            answered_at = odds.last_listed_at(paths, season, today)
             jobs = []
             for pull in new:
                 if pull.game_id in listed:
                     jobs.append(job(pull, listed[pull.game_id].event_id))
-                elif answered:
-                    # The Odds API answered today and has no such game, so there is nothing to ask for.
+                elif answered_at is not None and answered_at >= pull.due_at:
+                    # The Odds API has answered since the props came due and has no such game, so there is
+                    # nothing to ask for.
                     unlisted.append(pull)
                     absent = Attempt(
                         pull_id=pull.pull_id,
@@ -286,7 +316,8 @@ def run(
                     )
                     plans.record_attempt(paths, today, absent)
                 else:
-                    # No game-line response is saved yet today. A later run looks again.
+                    # No game-line response is saved since the props came due. One from earlier says
+                    # nothing of a game that was posted late, so a later run looks again.
                     waiting.add(pull.key)
             if jobs:
                 fetcher.run(jobs, ended)
@@ -316,14 +347,16 @@ def run(
         else:
             fetch_odds(now_odds)
             others = ready(others)
-            while others:
-                others = fetch_others(others, min((pull.due_at for pull in coming), default=None))
-                if others:
-                    now_odds = _in_order([pull for pull in coming if pull.due_at <= clock.now()])
-                    coming = [pull for pull in coming if pull not in now_odds]
+            while True:
+                now_odds = came_due()
+                if now_odds:
                     result.due += tuple(now_odds)
                     fetch_odds(now_odds)
-        result.left, result.unlisted = tuple(left), tuple(unlisted)
+                elif others:
+                    others = fetch_others(others, min((pull.due_at for pull in coming), default=None))
+                else:
+                    break
+        result.held, result.left, result.unlisted = tuple(held), tuple(left), tuple(unlisted)
 
         now = clock.now()
         standings = planner.standings(paths, plan, rules, now)

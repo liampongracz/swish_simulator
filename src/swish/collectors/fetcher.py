@@ -234,10 +234,12 @@ class Fetcher:
         transport: Transport,
         clock: Clock | None = None,
         gaps: Mapping[str, tuple[float, float]] | None = None,
+        past_stops: Mapping[str, datetime] | None = None,
     ) -> None:
         """``gaps`` are for a program that is to go slower than a host's own pace. For each host it
         names, this program waits a time between the two after its own last request. Other programs keep
-        to the host's own gap and can call it meanwhile."""
+        to the host's own gap and can call it meanwhile. ``past_stops`` are the stops this program made
+        itself and doesn't wait out, with the end of each, as ``stops_made`` gave them."""
         self._paths = paths
         self._settings = settings
         self._archive = archive
@@ -249,10 +251,16 @@ class Fetcher:
         # When this program's last request to each host ended.
         self._asked_at: dict[str, datetime] = {}
         self._stopped: dict[str, datetime] = {}
+        self._past_stops = dict(past_stops or {})
+        self._stops_made: dict[str, datetime] = {}
 
     def stopped(self) -> dict[str, datetime]:
-        """The hosts this fetcher found stopped and hasn't asked since, and until when."""
-        return dict(self._stopped)
+        """The hosts this fetcher found stopped and that are still to be left alone, and until when."""
+        return {name: until for name, until in self._stopped.items() if self._is_stopped(name)}
+
+    def stops_made(self) -> dict[str, datetime]:
+        """The hosts that were stopped by this fetcher's own failed requests, and until when."""
+        return dict(self._stops_made)
 
     def _is_stopped(self, name: str) -> bool:
         """Whether this fetcher found the host stopped, and the stop isn't over yet. A watch uses one
@@ -397,7 +405,7 @@ class Fetcher:
         """Record a failed request, and return whether the host is to be left alone from now on."""
         until = called.failed()
         if until is not None:
-            self._stopped[called.name] = until
+            self._stopped[called.name] = self._stops_made[called.name] = until
         return until is not None
 
     def _wait_own_gap(self, name: str) -> None:
@@ -420,5 +428,7 @@ class Fetcher:
 
     def _host(self, name: str) -> Host:
         if name not in self._hosts:
-            self._hosts[name] = host(self._paths, self._settings, name, self._clock)
+            self._hosts[name] = host(
+                self._paths, self._settings, name, self._clock, self._past_stops.get(name)
+            )
         return self._hosts[name]

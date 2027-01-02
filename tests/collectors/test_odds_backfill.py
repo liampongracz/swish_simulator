@@ -16,6 +16,7 @@ from swish.collectors.fetcher import Answer, Fetcher, Request
 from swish.collectors.odds_backfill import DayBought, Ended, Report, Where
 from swish.collectors.sources import odds, schedule
 from swish.common import OddsSettings, SwishError
+from swish.common.settings import load_settings
 from tests.collectors.helpers import (
     DAILY,
     ODDS,
@@ -23,6 +24,7 @@ from tests.collectors.helpers import (
     SETTINGS,
     TIMED,
     SavedResponses,
+    a_deploy_holds,
     another_backfill,
     eastern,
     endpoint_of,
@@ -723,6 +725,43 @@ def test_the_command_ends_with_an_error_when_a_call_fails(home: Path, command: S
     output = run("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY, code=1)
     assert f"Stopped at 2026-11-13: {ODDS_HOST} answered 401 (OUT_OF_USAGE_CREDITS)." in output
     assert "Run the same command again to carry on." in output
+
+
+def test_the_command_ends_with_an_error_when_the_credits_run_short(
+    home: Path, command: SavedResponses
+) -> None:
+    with_key(home)
+    run("schedule")
+    # The first answer is the first to say how many credits remain, and it's fewer than the live
+    # snapshots are to have.
+    settings = load_settings(repo_paths(home)).collectors.odds.backfill
+    command.odds.remaining = settings.keep_credits + 100
+    output = run("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY, code=1)
+    assert "Stopped partway through 2026-11-13: " in output
+    assert f"would leave fewer than the {settings.keep_credits:,} kept for the live snapshots." in output
+    # Now that they are known, nothing of the step is bought, and that is an error too.
+    command.requests.clear()
+    output = run("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY, code=1)
+    assert "Stopped before step 1, game lines: " in output and command.requests == []
+
+
+def test_the_command_makes_way_for_a_deploy_and_carries_on_after_it(
+    home: Path, command: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_key(home)
+    command.odds.remaining = 100_000
+    run("schedule")
+    command.requests.clear()
+    bought = ("backfill", "odds", "--spend", "--step", "1", *FRIDAY_ONLY)
+    with monkeypatch.context() as deploying:
+        a_deploy_holds(deploying, lambda: len(command.requests) >= 3)
+        output = run(*bought, code=1)
+    assert "A deploy is waiting to move the live copy, so this run ended early. What was bought is" in output
+    assert "Run the same command again after the deploy to carry on." in output
+    assert len(command.requests) == 3
+    # What was paid for is kept, and isn't bought twice.
+    command.requests.clear()
+    assert "39 calls: 39 saved" in run(*bought) and len(command.requests) == 39
 
 
 def test_a_second_backfill_of_odds_is_refused_before_it_spends_and_a_dry_run_is_not(

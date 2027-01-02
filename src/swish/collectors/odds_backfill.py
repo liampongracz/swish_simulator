@@ -58,6 +58,7 @@ from swish.common import (
     Paths,
     PropsSettings,
     add_lines,
+    json_line,
 )
 
 # On a day the live collectors had, a snapshot from this long before a tip, or later, is near enough to
@@ -313,12 +314,12 @@ def _companion_key(companion: Companion, endpoint: str) -> _Key:
 def _read_log(paths: Paths) -> set[_Key]:
     found: set[_Key] = set()
     try:
-        lines = paths.odds_backfill_log.read_text().splitlines()
+        lines = paths.odds_backfill_log.read_text(encoding="utf-8", errors="replace").split("\n")
     except FileNotFoundError:
         return found
     for line in lines:
+        raw = json_line(line) or {}
         try:
-            raw = json.loads(line)
             slot_at = datetime.fromisoformat(raw["slot_at"]) if raw["slot_at"] else None
             found.add(_key(str(raw["endpoint"]), raw["game_id"], slot_at, raw["markets"]))
         except (ValueError, KeyError, TypeError):

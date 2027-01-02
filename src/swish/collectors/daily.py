@@ -182,7 +182,9 @@ def run(
         # the day is still known to be complete once it is too old to be checked against the archive.
         for earlier in plans.days(paths):
             if 0 < (today - earlier).days <= rules.recheck_days and earlier < result.first_day:
-                plans.mark_complete(paths, earlier)
+                found = plans.read_plan(paths, earlier)
+                if found is not None:
+                    plans.mark_complete(paths, found)
     day = result.first_day
     if start is None and odds_rules is not None:
         # A day that is finished with in every other way may still have a missed snapshot to buy back,
@@ -237,9 +239,12 @@ def run(
 
     now = clock.now()
     for work in result.days:
-        result.after[work.day] = planner.standings(paths, work.plan, rules, now)
-        if work.plan.settled and all(each.status.final for each in result.after[work.day].values()):
+        # A timed run may have added odds pulls to the day while this one was fetching.
+        newest = None if dry_run else plans.read_plan(paths, work.day)
+        plan = newest or work.plan
+        result.after[work.day] = planner.standings(paths, plan, rules, now)
+        if plan.settled and all(each.status.final for each in result.after[work.day].values()):
             result.complete.append(work.day)
             if not dry_run:
-                plans.mark_complete(paths, work.day)
+                plans.mark_complete(paths, plan)
     return result

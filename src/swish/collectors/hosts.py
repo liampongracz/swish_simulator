@@ -9,6 +9,7 @@ backfill can't double the pace of the morning run.
   doesn't hold the lock while it waits, so a program with a longer gap never keeps another one from calling.
 - **Stopping:** after the set number of failed pulls in a row, the host is left alone for a while, and a
   turn is refused with ``HostStoppedError`` until then. The next pull that works wipes the stop out.
+  A program can look past a stop it made itself, to ask again sooner than the others may.
 - **Retries:** ``retry_at`` says when a failed pull may be tried again, or that it has run out of tries.
 
 The values for each host are in ``config/collectors.toml``. Nothing here makes a request: the caller
@@ -24,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from swish.collectors.errors import CollectorError, HostStoppedError
-from swish.common import Clock, HostSettings, Paths, Settings, SystemClock
+from swish.common import Clock, HostSettings, Paths, Settings, SystemClock, write_whole
 
 
 @dataclass(frozen=True)
@@ -72,13 +73,17 @@ class Host:
         rule: HostSettings,
         clock: Clock | None = None,
         chance: random.Random | None = None,
+        past: datetime | None = None,
     ) -> None:
+        """``past`` is the end of a stop that doesn't hold for this program, which made it. It holds for
+        all others, and a stop with any other end holds for this one too."""
         self.name = name
         self.rule = rule
         self._clock = clock or SystemClock()
         self._chance = chance or random.Random()
         self._lock_file = paths.writable(paths.host_lock_file(name))
         self._state_file = paths.writable(paths.host_state_file(name))
+        self._past = past
         self._in_turn = False
 
     @contextmanager
@@ -96,8 +101,9 @@ class Host:
             with self._locked():
                 state = self.state()
                 now = self._clock.now()
-                if state.stopped_until is not None and now < state.stopped_until:
-                    raise HostStoppedError(self.name, state.stopped_until)
+                until = state.stopped_until
+                if until is not None and now < until and until != self._past:
+                    raise HostStoppedError(self.name, until)
                 wait = 0.0
                 if state.last_request_at is not None and state.last_request_at != waited_out:
                     # A clock that was set back must not make the wait longer than the gap itself.
@@ -170,9 +176,7 @@ class Host:
             return HostState()
 
     def _write(self, state: HostState) -> None:
-        staged = self._state_file.with_suffix(".json.new")
-        staged.write_text(state.to_json())
-        staged.replace(self._state_file)
+        write_whole(self._state_file, state.to_json())
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -189,12 +193,15 @@ class Host:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def host(paths: Paths, settings: Settings, name: str, clock: Clock | None = None) -> Host:
-    """The host called ``name``, with its rules from config/collectors.toml."""
+def host(
+    paths: Paths, settings: Settings, name: str, clock: Clock | None = None, past: datetime | None = None
+) -> Host:
+    """The host called ``name``, with its rules from config/collectors.toml. ``past`` is the end of a stop
+    that doesn't hold for this program."""
     rule = settings.collectors.hosts.get(name)
     if rule is None:
         raise CollectorError(
             f'{paths.config_dir / "collectors.toml"} has no [hosts."{name}"] table, so swish doesn\'t know '
             "how fast it may call that host. Add one before calling it."
         )
-    return Host(paths, name, rule, clock)
+    return Host(paths, name, rule, clock, past=past)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from swish.common import add_lines, clone_file, files, write_whole
+from swish.common import add_lines, clone_file, files, json_line, write_whole
 
 
 def a_cp(folder: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
@@ -204,3 +204,12 @@ def test_lines_are_added_whole_after_half_a_line_and_by_a_drive_that_takes_a_few
     assert flushed == [file.stat().st_size]
     add_lines(file, "four\n", flushed=False)
     assert len(flushed) == 1 and file.read_text().endswith("thrée\nfour\n")
+
+
+def test_a_line_of_a_log_is_read_though_it_was_added_behind_half_a_line() -> None:
+    whole = '{"action": "listed", "game": "Montréal at PHI"}'
+    found = {"action": "listed", "game": "Montréal at PHI"}
+    assert json_line(whole) == json_line(whole + "\n") == found
+    assert json_line(whole[:20] + whole) == found
+    for cut_short in ("", "\n", whole[:20], "not json", "[1, 2]", "null"):
+        assert json_line(cut_short) is None

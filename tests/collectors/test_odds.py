@@ -142,6 +142,17 @@ def test_the_last_snapshots_wait_for_the_books_start_time() -> None:
     assert {pull.key for pull in planned(games, listed(games))} == {pull.key for pull in after}
 
 
+def test_a_start_with_seconds_in_it_has_its_last_snapshots_on_the_minute() -> None:
+    games = fridays_games()
+    books = {
+        game.game_id: Listed(odds_event_id(game.game_id), START + timedelta(seconds=10)) for game in games
+    }
+    # Ten seconds after the minute, the last snapshot would run out ten seconds after the one before it.
+    assert {pull.key for pull in planned(games, books)} == {
+        pull.key for pull in planned(games, listed(games))
+    }
+
+
 def test_a_game_the_books_never_listed_gets_its_last_snapshots_only_once_its_day_is_priced_or_over() -> None:
     games = fridays_games()
     one = {games[0].game_id: Listed(odds_event_id(games[0].game_id), START)}

@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import shutil
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -20,7 +21,7 @@ from swish.collectors.fetcher import Fetcher
 from swish.collectors.gaps import Gaps
 from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import games, schedule
-from swish.common import LANES, GapSettings, Paths, Runtime, files
+from swish.common import LANES, Environment, GapSettings, Paths, Runtime, files
 from swish.db import migrate, read_snapshot, visit, visit_log
 from swish.features import read_registry
 from swish.parsers import cli as parsers_cli
@@ -30,7 +31,7 @@ from swish.scheduler.health import Item
 from tests.collectors.helpers import SETTINGS, SavedResponses, a_gap
 from tests.collectors.test_audit import MONDAY, listing, monday_games, stats_file
 from tests.collectors.test_audit import _ids as monday_ids
-from tests.helpers import FakeClock
+from tests.helpers import FakeClock, repo_paths
 from tests.parsers.helpers import (
     CELTICS_KNICKS,
     LIVE,
@@ -374,6 +375,18 @@ def test_the_game_files_item_audits_the_seasons_games_so_far(
     # Three weeks on Monday is still read. The audit of a week would have left it out by now.
     later = health.game_files(runtime, MONDAY + timedelta(days=21), SEVEN)
     assert (later.value["from"], later.value["files_read"]) == (str(MONDAY), 8 * 8)
+
+
+def test_in_dev_the_game_files_item_is_about_lives_archive(
+    runtime: Runtime, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(monkeypatch)
+    monday_games(home, SavedResponses())
+    live, dev = (repo_paths(home, each) for each in (Environment.LIVE, Environment.DEV))
+    shutil.copytree(runtime.paths.archive, live.archive, dirs_exist_ok=True)
+    item = health.game_files(replace(runtime, paths=dev), MONDAY + timedelta(days=1), SEVEN)
+    # Dev has no files of its own. The list of known gaps and the audit command are about live's too.
+    assert (item.status, item.value["files_read"], item.value["missing"]) == ("ok", 8 * 8, 0)
 
 
 def test_the_game_files_item_names_the_games_that_were_never_collected(

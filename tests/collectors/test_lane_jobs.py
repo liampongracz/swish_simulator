@@ -4,6 +4,8 @@
 import json
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from typer.testing import CliRunner
@@ -11,8 +13,9 @@ from typer.testing import CliRunner
 from swish.archive import PendingError, queries
 from swish.cli import app
 from swish.collectors import cli, plans, pull_log
-from swish.collectors.fetcher import NoAnswerError
-from swish.common import collecting_report
+from swish.collectors.fetcher import Answer, NoAnswerError, Result
+from swish.collectors.timed import TimedReport
+from swish.common import JobReport, collecting_report
 from swish.common.settings import load_settings
 from swish.db import visit
 from tests.collectors.helpers import SavedResponses, eastern, two_games_a_day
@@ -145,6 +148,45 @@ def test_a_timed_run_tells_its_lane_what_it_saved_and_stays_quiet_when_nothing_w
         run("timed", "--no-load", code=1)
     assert failed.rows == 12 and failed.message is not None
     assert "12 saved" in failed.message and "1 failed" in failed.message
+
+
+def test_a_report_that_is_not_up_yet_is_no_failure_in_the_lanes_log(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = friday
+    transport.instead["injury_report"] = [Answer(403, b"Access Denied")]
+    with collecting_report() as quiet:
+        assert "1 pull due now.\n" in run("timed", "--no-load")
+    assert (quiet.rows, quiet.message) == (None, None)
+    assert len(transport.requests) == 1
+
+
+def test_the_lane_hears_of_a_call_that_was_paid_for_and_turned_down() -> None:
+    def told(*ended: tuple[Result, bool], charged: int = 0) -> JobReport:
+        outcomes = [(None, SimpleNamespace(result=result, absent=absent)) for result, absent in ended]
+        report = cast(TimedReport, SimpleNamespace(ended=outcomes, charged=charged))
+        with collecting_report() as heard:
+            cli._tell_the_lane(report, problems=0)
+        return heard
+
+    paid = told((Result.REJECTED, False), charged=3)
+    assert (paid.rows, paid.message) == (0, "1 turned down, 3 credits")
+    # A page that was turned down and cost nothing is in the pull log, and needs no line of its own.
+    assert told((Result.REJECTED, False)).message is None
+    # A report that isn't up yet is not counted beside what was saved either.
+    assert told((Result.SAVED, False), (Result.FAILED, True)).message == "1 saved"
+
+
+def test_the_load_tells_its_lane_what_it_loaded_and_stays_quiet_when_there_was_nothing(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    run("timed", "--no-load")
+    with collecting_report() as loaded:
+        run("load-logs", "--changed")
+    assert (loaded.rows, loaded.message) == (290, "1 new file listed, 289 pulls brought up to date")
+    with collecting_report() as quiet:
+        run("load-logs", "--changed")
+    assert (quiet.rows, quiet.message) == (None, None)
 
 
 def test_the_daily_run_tells_its_lane_what_it_fetched_and_for_which_days(

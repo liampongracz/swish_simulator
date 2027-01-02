@@ -12,9 +12,10 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pydantic import SecretStr
 
-from swish.collectors import plans
+from swish.collectors import cli, long_runs, plans
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
 from swish.collectors.gaps import Gap, Kind
 from swish.collectors.plans import PlannedPull
@@ -185,7 +186,7 @@ def changed(content: bytes, change: Callable[[Any], None]) -> bytes:
 
 def injury_report(words: str = "a report") -> bytes:
     """A stand-in for an injury report: a PDF of the size of a small real one."""
-    return b"%PDF-1.7\n" + words.encode() + b"\n" + b"0" * 60_000
+    return b"%PDF-1.7\n" + words.encode() + b"\n" + b"0" * 60_000 + b"\n%%EOF\n"
 
 
 def lineups_file() -> bytes:
@@ -550,9 +551,28 @@ REFERENCE_ENDPOINTS = (
 )
 
 
-def stats_answer(name: str, headers: list[str], rows: list[list[Any]]) -> bytes:
-    """An answer in the shape stats.nba.com gives: one table of rows under its column names."""
-    return json.dumps({"resultSets": [{"name": name, "headers": headers, "rowSet": rows}]}).encode()
+def a_deploy_holds(monkeypatch: pytest.MonkeyPatch, begun: Callable[[], bool]) -> None:
+    """Have the long commands run as they do in the live copy, which a deploy holds once ``begun``."""
+    monkeypatch.setattr(cli, "ends_for_a_deploy", long_runs.DeployClock)
+    monkeypatch.setattr(long_runs, "held", lambda paths: begun())
+
+
+class Awake:
+    """A stand-in for the program that keeps the Mac awake."""
+
+    ended = False
+
+    def terminate(self) -> None:
+        self.ended = True
+
+
+def stats_answer(
+    name: str, headers: list[str], rows: list[list[Any]], parameters: dict[str, Any] | None = None
+) -> bytes:
+    """An answer in the shape stats.nba.com gives: what it was asked with, and one table of rows under
+    its column names."""
+    table = {"name": name, "headers": headers, "rowSet": rows}
+    return json.dumps({"parameters": parameters or {}, "resultSets": [table]}).encode()
 
 
 class ReferenceData:
@@ -610,6 +630,7 @@ class ReferenceData:
                 "LeagueDashPlayerStats",
                 ["PLAYER_ID", "PLAYER_NAME", "AGE", "GP", "MIN"],
                 [[player, f"Player {player}", 25.0, 60, 1500.0] for player in played],
+                {"Season": asked["Season"]},
             )
         elif endpoint == "draftcombinestats":
 
@@ -651,6 +672,8 @@ class SavedResponses:
         self.instead: dict[str, list[Answer | NoAnswerError]] = {}
         self.always: dict[str, bytes] = {}
         self.for_game: dict[tuple[str, str], bytes] = {}
+        # The files of a game the NBA says it doesn't have: each is answered with 404.
+        self.gone: set[tuple[str, str]] = set()
         self.schedule = schedule_file()
         # The pages and files the timed pulls ask for. A test changes these as its day goes on.
         self.pages: dict[str, bytes] = {
@@ -696,6 +719,8 @@ class SavedResponses:
             return self.reference.get(request)
         game = game_of(request)
         assert game is not None
+        if (endpoint, game) in self.gone:
+            return Answer(404, b"Not Found")
         if (endpoint, game) in self.for_game:
             return Answer(200, self.for_game[endpoint, game], {"Content-Type": "application/json"})
         if endpoint == "boxscore":

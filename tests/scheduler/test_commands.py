@@ -71,9 +71,10 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
     assert swish.invoke(app, ["lane", "fetch"]).output == "timed_pulls: success: 1 saved\n"
     # After that nothing is due, and a start that has nothing to do prints nothing.
     clock.advance(60)
-    # It is past 7:30 AM, so the react lane's first start sends the morning message, which has no
-    # Pushover keys to go with in a test.
-    assert swish.invoke(app, ["lane", "react"]).output == MORNING_MESSAGE
+    # The react lane's first start lists the fetch lane's files. It is past 7:30 AM, so it also sends the
+    # morning message, which has no Pushover keys to go with in a test.
+    listed = "load_logs: success: 13 new files listed, 97 pulls brought up to date\n"
+    assert swish.invoke(app, ["lane", "react"]).output == listed + MORNING_MESSAGE
     for lane in ("fetch", "react", "run"):
         result = swish.invoke(app, ["lane", lane])
         assert (result.exit_code, result.output) == (0, ""), result.output
@@ -113,6 +114,7 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
     assert [run.job_name for run in run_log.read(paths)] == [
         "timed_pulls",
         "timed_pulls",
+        "load_logs",
         "morning_message",
         "morning_chain.collect",
         "morning_chain.parse",

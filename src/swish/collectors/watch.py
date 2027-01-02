@@ -13,8 +13,9 @@ without a person:
    ``swish collect games``: the watch mends what was collected and doesn't backfill.
 2. **Asking again.** Each day's plan gets a pull for every open file the day doesn't already ask for, up
    to a limit, oldest game first. The pull is tried once, on that day. When a game's rotation comes back
-   changed after its box scores have had their last pull, those are asked for again too: the NBA has
-   corrected who was on the floor, and the minutes in the old box scores no longer agree with it.
+   changed, or first comes, after its box scores have had their last pull, those are asked for again too:
+   the NBA has corrected who was on the floor, and the minutes in the old box scores no longer agree
+   with it.
 3. **Listing.** A file that has been answered on enough different days and is still open is added to
    swish's own part of the list of known gaps, with the days it was asked for. From then on it is read
    as missing and no longer asked for. When more files are open at once than a day's limit of asking
@@ -28,19 +29,20 @@ without a person:
    the live box score for a summary with no duration. The morning's plan asks for it on the days a
    game's own files are pulled. For a file listed later than that, it is asked for here.
 
-Everything is worked out from the archive: a file's answers are the copies of it there, good or turned
-down, so nothing is remembered between runs but the list itself. Only the environment that keeps the
+Everything is worked out from files that are there already: a file's answers are its copies in the archive,
+good or turned down, and the tries in the days' records at which the NBA said it has no such file. So
+nothing is remembered between runs but the list itself. Only the environment that keeps the
 archive of record asks again or lists. In dev nothing here does anything.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
 from swish.archive import Companion, game_label, saved_copy, saved_on
-from swish.collectors import audit, gaps
+from swish.collectors import audit, gaps, plans
 from swish.collectors.gaps import Gap, Kind
-from swish.collectors.plans import PlannedPull
+from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import games, schedule
 from swish.collectors.sources.games import GameFile
 from swish.collectors.sources.schedule import Game, Schedule
@@ -53,6 +55,12 @@ ASKS_AGAIN = (RECHECK, REASK)
 # A season's files are still read this many days after its last game, so that a file of the Finals
 # gets its days of asking.
 _AFTER_A_SEASON_DAYS = 30
+# A day of asking starts at 6 AM Eastern, as the collecting day does, so a run that goes on past midnight
+# asks on one day and not on two.
+_DAY_STARTS = timedelta(hours=6)
+# A rotation that came within this long of a box score came with it: a run asks for a game's files one
+# after the other.
+_TOGETHER = timedelta(hours=1)
 # A pull that asks again is tried once on its day. An answer that is turned down is not asked for again
 # until the next day's pull.
 _ONCE_A_DAY_SECONDS = 86400.0
@@ -74,9 +82,10 @@ class Open:
     file: GameFile
     # What the audit found wrong with the saved copy. None when the archive holds no good copy.
     problem: str | None
-    # The Eastern days on which the NBA answered for it, with a copy that was saved or turned down.
+    # The days on which the NBA answered for it: with a copy that was saved or turned down, or by saying
+    # that it has no such file.
     asked_on: tuple[date, ...]
-    # Why the newest copy that was turned down was. None when none was.
+    # Why the newest answer without a good copy was turned down. None when there was none.
     turned_down: str | None
 
     @property
@@ -152,55 +161,88 @@ def answered(paths: Paths, pull: PlannedPull) -> Companion | None:
     return None
 
 
-def _days(copies: Sequence[Companion]) -> tuple[date, ...]:
-    return tuple(sorted({copy.fetched_at.astimezone(EASTERN).date() for copy in copies}))
+def _day_of(at: datetime) -> date:
+    return (at.astimezone(EASTERN) - _DAY_STARTS).date()
 
 
-def _open(paths: Paths, game: Game, file: GameFile, problem: str | None) -> Open:
+def _days(copies: Iterable[Companion]) -> set[date]:
+    """The days on which the NBA gave these answers. A page that isn't even JSON is a fault of the moment
+    at one of its machines and says nothing of the file, so its day doesn't count."""
+    return {_day_of(copy.fetched_at) for copy in copies if copy.rejected != games.NOT_JSON}
+
+
+_Absences = Mapping[tuple[str, str, str], Sequence[Attempt]]
+
+
+def _absences(paths: Paths, since: date) -> _Absences:
+    """The tries since a day at which the NBA said it has no such file, by game file, oldest first."""
+    found: dict[tuple[str, str, str], list[Attempt]] = {}
+    for pull, attempt in plans.said_absent(paths, since):
+        if pull.game_id is not None:
+            found.setdefault((pull.source, pull.endpoint, pull.game_id), []).append(attempt)
+    return found
+
+
+def _open(paths: Paths, game: Game, file: GameFile, problem: str | None, absences: _Absences) -> Open:
     copies = answers(paths, file.source, file.endpoint, game.season, game.day, game.game_id)
-    turned_down = [copy.rejected for copy in copies if copy.rejected]
-    return Open(game, file, problem, _days(copies), turned_down[-1] if turned_down else None)
+    absent = absences.get((file.source, file.endpoint, game.game_id), ())
+    turned_down = [(copy.fetched_at, copy.rejected) for copy in copies if copy.rejected]
+    turned_down += [(attempt.at, attempt.detail) for attempt in absent]
+    asked_on = _days(copies) | {_day_of(attempt.at) for attempt in absent}
+    return Open(game, file, problem, tuple(sorted(asked_on)), max(turned_down)[1] if turned_down else None)
 
 
 def open_files(paths: Paths, report: audit.Report) -> list[Open]:
     """The open files among what an audit found, oldest game first."""
-    found = [_open(paths, each.game, each.file, None) for each in report.missing if each.collected]
-    found += [_open(paths, each.game, each.file, each.problem) for each in report.new]
+    missing = [each for each in report.missing if each.collected]
+    first = min((each.game.day for each in missing), default=None)
+    absences = _absences(paths, first) if first is not None else {}
+    found = [_open(paths, each.game, each.file, None, absences) for each in missing]
+    found += [_open(paths, each.game, each.file, each.problem, {}) for each in report.new]
     return sorted(found, key=lambda each: (each.game.day, each.game.game_id, each.file.endpoint))
 
 
-def _corrected_at(copies: Sequence[Companion]) -> datetime | None:
-    """When a file that was asked for again first came with the content it has now, from every copy of
-    it, oldest first. None when it always had that content, or changed before anybody asked again."""
+def _came_at(copies: Sequence[Companion]) -> datetime | None:
+    """When a file first came with the content it has now, from every copy of it, oldest first."""
     good = [copy for copy in copies if copy.rejected is None]
-    if not good or good[-1].reason not in ASKS_AGAIN:
+    if not good:
         return None
     others = [at for at, copy in enumerate(good) if copy.content_hash != good[-1].content_hash]
-    return good[others[-1] + 1].fetched_at if others else None
+    return good[others[-1] + 1 if others else 0].fetched_at
 
 
 def left_behind(paths: Paths, schedules: Sequence[Schedule], first: date, last: date) -> list[Open]:
-    """The box scores with no good copy since the NBA corrected their game's rotation, oldest first.
+    """The files with the players' minutes that are from before their game's rotation came as it is now,
+    oldest first. The NBA corrected the rotation, or had it only days after the others.
 
     Such a game is held, because its box score has the minutes of before. One good copy settles it,
     whatever it says: a box score the NBA doesn't correct is asked for once more and not every day. An
-    answer that is turned down doesn't, and the file is asked for again the next day.
+    answer that is turned down doesn't, and the file is asked for again the next day. A file listed as
+    unavailable is asked for once more as well, since the NBA has just worked on its game.
     """
+    unavailable = {gap.file for gap in gaps.load(paths).rows if gap.kind is Kind.UNAVAILABLE}
     found = []
     for game in games.games_between(schedules, first, last):
         if not game.finished:
             continue
-        corrected_at = _corrected_at(
+        came_at = _came_at(
             answers(paths, _ROTATION.source, _ROTATION.endpoint, game.season, game.day, game.game_id)
         )
-        if corrected_at is None:
+        if came_at is None:
             continue
         for file in _WITH_MINUTES:
+            key = (file.source, file.endpoint, game.game_id)
             copies = answers(paths, file.source, file.endpoint, game.season, game.day, game.game_id)
-            good = [copy for copy in copies if copy.rejected is None]
-            if good and good[-1].fetched_at < corrected_at:
-                problem = "it is from before the NBA corrected the game's rotation"
-                found.append(Open(game, file, problem, _days(copies), None))
+            since = [copy for copy in copies if copy.fetched_at >= came_at - _TOGETHER]
+            if any(copy.rejected is None for copy in since):
+                continue
+            if all(copy.rejected is not None for copy in copies) and (
+                # A file that never came is an open one, unless it is listed.
+                key not in unavailable or since or key in _absences(paths, _day_of(came_at))
+            ):
+                continue
+            problem = "it is from before the game's rotation came as it is now"
+            found.append(Open(game, file, problem, tuple(sorted(_days(since))), None))
     return found
 
 
@@ -232,9 +274,10 @@ def _pull(
     )
 
 
-def _last_asked(paths: Paths, gap: Gap, season: str) -> date:
+def _last_asked(paths: Paths, gap: Gap, season: str, absences: _Absences) -> date:
     copies = answers(paths, gap.source, gap.endpoint, season, gap.game_date, gap.game_id)
-    return max([gap.checked_on, *_days(copies)])
+    absent = {_day_of(attempt.at) for attempt in absences.get(gap.file, ())}
+    return max([gap.checked_on, *_days(copies), *absent])
 
 
 def _stand_ins(
@@ -307,13 +350,14 @@ def planned(
 
     room = rules.reask_at_most - sum(1 for pull in existing if pull.reason == REASK)
     due: list[tuple[date, Gap, str]] = []
+    absences = _absences(paths, day - timedelta(days=rules.reask_after_days))
     for gap in known.rows:
         if gap.kind is not Kind.UNAVAILABLE or (gap.source, gap.endpoint) not in _FILES:
             continue
         if gap.file in asked_today or " at " not in gap.game:
             continue
         season = schedule.season_of(gap.game_date, schedules)
-        last = _last_asked(paths, gap, season)
+        last = _last_asked(paths, gap, season, absences)
         if (day - last).days >= rules.reask_after_days:
             due.append((last, gap, season))
     for _, gap, season in sorted(due, key=lambda each: (each[0], each[1].game_date, each[1].game_id))[
@@ -395,7 +439,8 @@ def _instead(paths: Paths, each: Repaired, season: str, today: date) -> tuple[Ga
     it is unavailable, and the days it was asked for."""
     assert each.problem is not None
     gap = each.gap
-    asked_on = _days(answers(paths, gap.source, gap.endpoint, season, gap.game_date, gap.game_id))
+    copies = answers(paths, gap.source, gap.endpoint, season, gap.game_date, gap.game_id)
+    asked_on = tuple(sorted(_days(copies)))
     reason = (
         f"{_sentence(each.problem)}. It was listed as unavailable until the NBA answered with this copy, on "
         f"{asked_on[-1]}. Listed by swish."

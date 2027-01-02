@@ -158,7 +158,6 @@ def test_only_the_copy_that_keeps_the_archive_lists_and_dev_reads_its_list(home:
 @pytest.mark.parametrize(
     ("line", "message"),
     [
-        ("not json", "line 1: it is not valid JSON"),
         ('{"action": "removed"}', 'line 1: its action is neither "listed" nor "withdrawn"'),
         ('{"action": "listed", "at": "2026-11-19T17:00:00+00:00"}', "entry 1: KeyError: 'source'"),
     ],
@@ -168,6 +167,26 @@ def test_a_bad_line_in_swishs_own_list_is_named(home: Path, line: str, message: 
     paths.archive_listed_gaps_file.write_text(line + "\n")
     with pytest.raises(CollectorError, match=message):
         gaps.load(paths)
+
+
+def test_a_line_of_swishs_own_list_that_was_cut_short_is_passed_over(home: Path) -> None:
+    paths = scratch_paths(home)
+    file = paths.archive_listed_gaps_file
+    gaps.list_automatically(paths, HOLLOW, ASKED_ON, NOON)
+    whole = file.read_bytes()
+    other = replace(HOLLOW, game_id="0022600228", game="Montréal at PHI")
+
+    # The power went while a line was written, in the middle of a letter of two bytes.
+    gaps.list_automatically(paths, other, ASKED_ON, NOON)
+    file.write_bytes(file.read_bytes()[: file.read_bytes().index("é".encode()) + 1])
+    assert [gap.file for gap in gaps.listed(paths)] == [HOLLOW.file]
+    # The next line starts on its own.
+    gaps.list_automatically(paths, other, ASKED_ON, NOON + timedelta(days=1))
+    assert [gap.file for gap in gaps.listed(paths)] == [HOLLOW.file, other.file]
+
+    # An older version added the next line straight behind the half one. Both are still read.
+    file.write_bytes(whole[:40] + whole)
+    assert [gap.file for gap in gaps.listed(paths)] == [HOLLOW.file]
 
 
 def test_the_database_holds_both_parts_of_the_list(home: Path) -> None:
