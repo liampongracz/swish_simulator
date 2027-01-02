@@ -181,7 +181,11 @@ with no rebound (8).
   as they were, or empty, as the design asks. `core.games.load_status` then stays `full`, since the
   events are still there, and the attempt in `ops.game_loads` says what failed.
 - Spells that an earlier load worked out from the play-by-play are kept by a later load that has
-  neither spells nor events to put in their place.
+  neither spells nor events to put in their place. *Changed 2027-01-02:* the spells of a game that was
+  loaded in full are kept, wherever they came from, by a later load that is held and has none, or has
+  only ones it worked out from the play-by-play. Before, a game whose rotation was taken back lost its
+  spells and still counted as loaded in full, and one held on a newer play-by-play got that one's spells
+  beside the events of the older. A held load with a good rotation still replaces them.
 - Every row carries the live play-by-play file it came from and the version of the `events` parser.
   Raising it has every game read again the next time the games are parsed.
 

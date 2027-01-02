@@ -586,6 +586,15 @@ def test_a_file_a_parser_could_not_read_is_told_of_at_once_when_it_is_a_pregame_
     )
     assert ("parse_failed/injury_reports", "now") in watched(runtime, book, NOON)
 
+    # The afternoon copy of the transaction log is wanted for the evening.
+    log = "archive/nba_stats/transactions/2026-27/2026-11-19/x.json"
+    standing.keep_failures(runtime.paths, [FailedFiles("transactions", 2, log, "No rows.")], NOON)
+    [moves] = watch.parse_failed(runtime, NOON, book)
+    assert (moves.key, moves.level) == ("parse_failed/transactions", "now")
+    assert moves.message.startswith(
+        "2 copies of the transaction log fetched in the last day couldn't be read"
+    )
+
     # Once the parsers' list no longer has it, the alert closes.
     standing.keep_failures(runtime.paths, [], NOON + MINUTE)
     assert watched(runtime, book, NOON + MINUTE) == []

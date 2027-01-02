@@ -141,11 +141,15 @@ FAILED_LATELY = """
     ORDER BY parser
 """
 
-# Every game whose newest load is held, and whether no load of it was held before a moment.
+# Every game whose newest load is held, and whether it became so since a moment: whether the first load
+# held since its last full one, or ever when it never had one, is from after it.
 HELD_SINCE = """
     SELECT game.game_id, game.game_date, load.held_at_step, load.message,
            (SELECT min(started_at) FROM ops.game_loads AS first
-            WHERE first.game_id = load.game_id AND first.held_at_step IS NOT NULL) >= ?
+            WHERE first.game_id = load.game_id
+              AND first.load_id > coalesce(
+                  (SELECT max(load_id) FROM ops.game_loads AS good
+                   WHERE good.game_id = load.game_id AND good.held_at_step IS NULL), 0)) >= ?
     FROM ops.game_loads AS load
     JOIN core.games AS game USING (game_id)
     WHERE load.held_at_step IS NOT NULL
@@ -404,9 +408,8 @@ def delete_game_rows(table: str) -> str:
     return f"DELETE FROM {table} WHERE game_id = ?"
 
 
-# A game's spells but for those of one source: the ones worked out from the play-by-play are kept by a
-# load that has no spells to put in their place.
-DELETE_SPELLS_NOT_FROM = "DELETE FROM core.player_spells WHERE game_id = ? AND source <> ?"
+# How a game is loaded so far: full, box_only, or nothing.
+LOAD_STATUS = "SELECT load_status FROM core.games WHERE game_id = ?"
 
 
 INSERT_PLAYER_GAMES = _insert_lists(
@@ -657,6 +660,13 @@ INSERT_OFFICIALS = """
 """
 
 OFFICIAL_COUNT = "SELECT count(*) FROM ref.officials"
+
+# The officials of loaded games that ref.officials doesn't have.
+OFFICIALS_LEFT_OUT = """
+    SELECT count(DISTINCT official_id)
+    FROM core.game_officials
+    WHERE official_id NOT IN (SELECT official_id FROM ref.officials)
+"""
 
 # The referee assignments.
 

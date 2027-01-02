@@ -12,7 +12,7 @@ from swish.common import EASTERN, Paths
 from swish.parsers import load_transactions as load_transactions_module
 from swish.parsers import worklist
 from swish.parsers.load_transactions import known_at, load_transactions
-from swish.parsers.sources.transactions import SOURCE
+from swish.parsers.sources.transactions import SOURCE, read_log
 from tests.helpers import FakeClock
 from tests.parsers.helpers import NOW, changed, database, raw, rows, save, statuses
 
@@ -291,7 +291,7 @@ def test_a_copy_another_run_reads_meanwhile_is_not_written_over(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     save_copy(paths, MORNING, changed(raw(LOG), before_the_trade))
-    read, left = load_transactions_module.read_log, [True]
+    left = [True]
 
     def reading(content: bytes) -> Any:
         if left:
@@ -299,7 +299,7 @@ def test_a_copy_another_run_reads_meanwhile_is_not_written_over(
             # The react lane reads the morning's copy and the afternoon's, which shows the trade.
             save_copy(paths, AFTERNOON)
             load_transactions(paths, 1, NOW)
-        return read(content)
+        return read_log(content)
 
     monkeypatch.setattr(load_transactions_module, "read_log", reading)
     report = load_transactions(paths, 1, LATER)

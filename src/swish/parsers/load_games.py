@@ -17,13 +17,19 @@ doesn't add up keeps whatever it had, and only the attempt is written.
 The five event tables, with the game's actions, possessions, chances and stints, are replaced the same
 way when the game passes the box score test, and each team's possessions in core.team_games are
 counted from them. A game that doesn't pass keeps the events and the counts it had, or none, and its
-box scores and spells are loaded all the same.
+box scores and spells are loaded all the same. The spells of a game that was loaded in full belong to
+those events, though. A load that is held leaves them when it has none of its own, or only ones it worked
+out from the play-by-play it is held for.
+
+An error nobody expected stops one game and no other: nothing of the game is written, its files stay on
+the work list, and the next run tries it again.
 
 A game that isn't in core.games is left for later: its files stay on the work list, and the next run
 after `swish parse schedule` loads it.
 """
 
 import json
+import logging
 from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -43,6 +49,12 @@ from swish.parsers.errors import ParserError
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read
 from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.worklist import ListedFile, Mark, Record
+
+_log = logging.getLogger(__name__)
+
+# The errors of the database that are about the rows it was handed. Any other, such as a full disk, is
+# nothing to do with the game being written, and ends the run.
+_ROWS_AT_FAULT = (duckdb.IntegrityError, duckdb.DataError, duckdb.ProgrammingError)
 
 # Games written between two openings of the database, so that another command gets a turn. A game
 # takes about a twentieth of a second to write, so a visit stays near one second.
@@ -122,6 +134,10 @@ class GamesReport:
     # Games whose box score couldn't be loaded, and loaded games without spells, each with the reason.
     failed: dict[str, str] = field(default_factory=dict)
     without_spells: dict[str, str] = field(default_factory=dict)
+    # Held games that were left the spells they had, with the events of their last full load.
+    kept_spells: int = 0
+    # Games that met an error nobody expected, each with the error. Nothing of them was written.
+    broke: dict[str, str] = field(default_factory=dict)
     # Loaded games whose play-by-play's running score follows its actions, the games it doesn't in or
     # that have no play-by-play, and the NBA's later fixes that were put on the actions.
     with_events: int = 0
@@ -153,7 +169,7 @@ class GamesReport:
 
     @property
     def attempted(self) -> int:
-        return self.loaded + len(self.failed)
+        return self.loaded + len(self.failed) + len(self.broke)
 
 
 @dataclass
@@ -169,6 +185,8 @@ class _Known:
     # The corrections file, and the lines of it each game's last load had.
     lines: Corrections
     last_lines: dict[str, list[dict[str, Any]]]
+    # Whether a run that was cut short left an official of a loaded game out of ref.officials.
+    officials_left_out: bool
 
     def lines_of(self, game_id: str) -> tuple[Correction, ...]:
         return self.lines.of(game_id)
@@ -201,6 +219,7 @@ def _known(db: duckdb.DuckDBPyConnection, lines: Corrections) -> _Known:
             for game_id, said in db.execute(queries.LAST_CORRECTIONS).fetchall()
             if said is not None
         },
+        officials_left_out=db.execute(queries.OFFICIALS_LEFT_OUT).fetchall() != [(0,)],
     )
 
 
@@ -250,9 +269,14 @@ class _Attempt:
                 inside = value[0] if isinstance(value, tuple) else value.game_id
                 if inside != self.game_id:
                     raise ParserError(f"The file is filed under game {self.game_id} and is of game {inside}.")
-            except (ParserError, ArchiveError) as error:
-                self._mark(file, worklist.failed(file, error))
-                self.failures.append(f"{file.path}: {error}")
+            except Exception as error:
+                why = (
+                    error
+                    if isinstance(error, (ParserError, ArchiveError))
+                    else f"The file couldn't be read: {type(error).__name__}: {error}"
+                )
+                self._mark(file, worklist.failed(file, why))
+                self.failures.append(f"{file.path}: {why}")
                 continue
             self._mark(file, worklist.parsed(file))
             for older in copies[place + 1 :]:
@@ -313,13 +337,17 @@ def _write(
     """Write one game, or only the attempt when its box score couldn't be loaded."""
     with transaction(db):
         if load.loaded:
-            # Spells an earlier load worked out from the play-by-play go with the events it loaded. A
-            # load that has neither spells nor events to put in their place keeps both.
-            keeps_spells = not load.spells and load.status != game_load.FULL
+            # The events of a full game were built on its spells. A load that is held keeps those events, so
+            # it keeps the spells too, unless a good rotation has others.
+            load.kept_spells = (
+                load.status != game_load.FULL
+                and (not load.spells or load.spells_from_play_by_play)
+                and db.execute(queries.LOAD_STATUS, [load.game_id]).fetchall() == [(game_load.FULL,)]
+            )
+            if load.kept_spells:
+                load.spells, load.spells_from_play_by_play = [], False
             for table in queries.GAME_TABLES:
-                if table == "core.player_spells" and keeps_spells:
-                    db.execute(queries.DELETE_SPELLS_NOT_FROM, [load.game_id, events.SOURCE])
-                else:
+                if table != "core.player_spells" or not load.kept_spells:
                     db.execute(queries.delete_game_rows(table), [load.game_id])
             _insert(db, queries.INSERT_PLAYER_GAMES, load.player_games)
             _insert(db, queries.INSERT_PLAYER_GAME_STATS, load.stats)
@@ -371,9 +399,10 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
         report.failed[load.game_id] = load.message or ""
         return
     report.loaded += 1
+    report.kept_spells += load.kept_spells
     if load.spells:
         report.with_spells += 1
-    else:
+    elif not load.kept_spells:
         report.without_spells[load.game_id] = load.message or ""
     if load.events_follow:
         report.with_events += 1
@@ -408,11 +437,21 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
     )
 
 
+def _broke(report: GamesReport, game_id: str, error: Exception) -> None:
+    """Note a game that met an error nobody expected, so that the run goes on with the next. Raises the
+    error again when it isn't the game's: one of the database's that isn't about the rows."""
+    if isinstance(error, duckdb.Error) and not isinstance(error, _ROWS_AT_FAULT):
+        raise error
+    _log.warning("Game %s met an error nobody expected.", game_id, exc_info=error)
+    report.broke[game_id] = f"{type(error).__name__}: {error}"
+
+
 def load_games(
     paths: Paths, versions: Versions, now: datetime, limit: int | None = None, only: Collection[str] = ()
 ) -> GamesReport:
-    """Load every game that is due, oldest first, and then make ref.officials again. ``limit`` stops
-    after that many games. ``now`` is written on the rows as the time they were loaded.
+    """Load every game that is due, oldest first, and then make ref.officials again, also when the run
+    ends with an error part way or an earlier one did. ``limit`` stops after that many games. ``now`` is
+    written on the rows as the time they were loaded.
 
     With ``only`` those games are loaded and no other, due or not: it is how a held game is tried again
     once the parser has learned to read it. Raises ParserError for one with no file in the archive."""
@@ -432,17 +471,27 @@ def load_games(
     )
     if limit is not None:
         ready, report.left = ready[:limit], len(ready[limit:])
-    for some in batched(ready, GAMES_PER_VISIT):
-        attempts = []
-        for game_id in some:
-            attempt = _Attempt(game_id, known.files[game_id], known.gaps.get(game_id, {}), versions)
-            game = known.games[game_id]
-            load = _attempt(record, game, attempt, known.arenas, known.lines_of(game_id), now)
-            attempts.append((load, attempt))
-        with visit(paths) as db:
-            for load, attempt in attempts:
-                _write(db, load, attempt, versions, now)
-                _count(report, load, attempt)
-    if report.loaded:
-        report.officials = officials.build(paths)
+    try:
+        for some in batched(ready, GAMES_PER_VISIT):
+            attempts = []
+            for game_id in some:
+                attempt = _Attempt(game_id, known.files[game_id], known.gaps.get(game_id, {}), versions)
+                game = known.games[game_id]
+                try:
+                    load = _attempt(record, game, attempt, known.arenas, known.lines_of(game_id), now)
+                except Exception as error:
+                    _broke(report, game_id, error)
+                else:
+                    attempts.append((load, attempt))
+            with visit(paths) as db:
+                for load, attempt in attempts:
+                    try:
+                        _write(db, load, attempt, versions, now)
+                    except Exception as error:
+                        _broke(report, load.game_id, error)
+                    else:
+                        _count(report, load, attempt)
+    finally:
+        if report.loaded or known.officials_left_out:
+            report.officials = officials.build(paths)
     return report

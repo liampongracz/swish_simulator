@@ -246,8 +246,12 @@ class BoxScore:
         return None if periods is None else REGULATION_SECONDS + (periods - 4) * OVERTIME_SECONDS
 
     def problems(self) -> list[str]:
-        """Where the player lines don't add up to the team lines. Empty when they do."""
-        found = []
+        """Where the player lines don't add up to the team lines, or a player is on both teams. Empty when
+        nothing is wrong."""
+        both = {player.player_id for player in self.away.players} & {
+            player.player_id for player in self.home.players
+        }
+        found = [f"player {player_id} is on both teams" for player_id in sorted(both)]
         for team in self.teams:
             for name in COUNTS:
                 added = sum(player.counts[name] for player in team.players if player.counts)

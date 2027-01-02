@@ -170,6 +170,8 @@ class GameLoad:
     lines: list[TeamLine] = field(default_factory=list)
     # Whether the spells were worked out from the play-by-play, for a game with no usable rotation.
     spells_from_play_by_play: bool = False
+    # Whether the game, loaded in full before and held now, was left the spells it had.
+    kept_spells: bool = False
     # The rows of the event tables. Empty unless the game is loaded in full.
     events: list[Row] = field(default_factory=list)
     possessions: list[Row] = field(default_factory=list)

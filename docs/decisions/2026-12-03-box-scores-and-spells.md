@@ -28,7 +28,8 @@ The design walks a game through nine steps. This part of the parsers has the fir
 1. **Box scores.** The traditional box score must be there, be of the two teams the schedule has, and
    add up: each team's 14 counts must equal the sum of its players', each team needs five starters, and
    its players' minutes must make five players for a whole game. A game that fails keeps whatever it
-   had. Nothing of it is written but the attempt, with status `failed`.
+   had. Nothing of it is written but the attempt, with status `failed`. *Changed 2027-01-02:* a player on
+   both teams fails it too. One broke the write before, and with it the run.
 2. **Rotation.** The spells must put exactly five players a side on the floor at every moment from the
    tip to the final horn, with no spell running backward and no player in two spells at once. A game
    that fails is loaded without spells, held at `rotation`.

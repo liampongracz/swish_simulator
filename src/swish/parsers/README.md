@@ -108,12 +108,18 @@ The schedule and the players are loaded file by file. A game is loaded whole:
 - `game_load.py` turns what the readers found into the game's rows and runs the checks. It opens no
   file and no database.
 - The game is written in one transaction: its old rows go and the new ones come.
+- A game that meets an error nobody expected stops no other game. Nothing of it is written, its files
+  stay on the work list, the command names it and ends badly, and the next run tries it again. An error of
+  the database that has nothing to do with the rows, such as a full disk, ends the run.
+- `ref.officials` is made again after the games, also when the run ended with an error, and by the next
+  run when an official of a loaded game isn't in it.
 - A game goes through the design's nine steps and is held at the first that fails. A traditional box
   score that is missing or doesn't add up leaves the game as it was. A live play-by-play that is
   missing, or whose running score doesn't follow its actions, holds the game at the events. After
   that come who is on the floor, possessions and chances, stints and the box score test, in
   `game_events.py`. A game held at any of them has its box scores and spells loaded and keeps the
-  events it had, or none.
+  events it had, or none. Spells that came from the play-by-play it is held for don't replace the ones its
+  events were built on, and neither does a load without any.
 - A game whose rotation doesn't put five players a side on the floor at every moment gets its spells
   from the play-by-play's substitutions, where those add up to the box score's minutes.
 - The checks that hold nothing are written in `ops.game_loads.checks` with the rest.
